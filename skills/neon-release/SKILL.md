@@ -60,6 +60,16 @@ as released, using `--title` / `--notes`.
 
 `ship` marks the release released, sets `released_at`, bumps the project's `version` (if
 newer) and, with `--carry-over-to`, moves unfinished tickets to the next release (recorded in
-each ticket's history). Without it, unfinished tickets are listed in the response — ask the
-user what to do with them. Afterwards, offer to update the project state
+each ticket's history).
+
+If active tickets (open, in_progress, blocked, in_review) still target the release and neither
+`--carry-over-to` nor `--force` is given, `ship` fails with **409 Conflict** listing the ticket
+keys, and nothing is changed. Show the user those tickets and ask what to do:
+
+- `--carry-over-to X.Y.Z` (preferred): ship and move them to the next release.
+- `--force`: ship anyway, leaving them targeting the released version (they're returned as
+  `unfinished`). **Never use `--force` without the user's explicit OK.**
+- Or close / re-target them individually first, then ship with no flag.
+
+After shipping, offer to update the project state
 (`neon -p X project update --state "..."`) and to generate the patch notes.

@@ -156,6 +156,48 @@ class TestReleases(StoreCase):
         with self.assertRaises(Conflict):
             self.store.ship_release("app", "1.2.4", {})
 
+    def test_ship_refuses_unfinished_without_carry_or_force(self):
+        self.store.create_release("app", {"version": "1.3.0", "status": "in_progress"})
+        a = self.ticket(target_release="1.3.0")
+        b = self.ticket(target_release="1.3.0", status="blocked")
+        done = self.ticket(target_release="1.3.0")
+        self.store.update_ticket(done["key"], {"status": "done"})
+        with self.assertRaises(Conflict) as cm:
+            self.store.ship_release("app", "1.3.0", {}, actor="rm")
+        msg = str(cm.exception)
+        self.assertIn(f"2 unfinished tickets ({a['key']}, {b['key']})", msg)
+        self.assertIn("--carry-over-to", msg)
+        self.assertIn("--force", msg)
+        # nothing was written
+        self.assertEqual(self.store.get_project("app")["version"], "1.2.3")
+        rel = next(r for r in self.store.list_releases("app") if r["version"] == "1.3.0")
+        self.assertEqual((rel["status"], rel["released_at"]), ("in_progress", None))
+        self.assertEqual(self.store.get_ticket(a["key"])["target_release"], "1.3.0")
+        with self.assertRaises(Invalid):
+            self.store.ship_release("app", "1.3.0", {"force": "yes"})
+
+    def test_ship_unknown_version_is_404_even_with_unfinished_tickets(self):
+        self.ticket(target_release="1.3.0")
+        with self.assertRaises(NotFound):
+            self.store.ship_release("app", "1.3.0", {})
+        self.assertEqual(self.store.get_project("app")["version"], "1.2.3")
+
+    def test_ship_force_leaves_unfinished_in_place(self):
+        self.store.create_release("app", {"version": "1.3.0"})
+        left = self.ticket(target_release="1.3.0")
+        out = self.store.ship_release("app", "1.3.0", {"force": True}, actor="rm")
+        self.assertEqual((out["project_version"], out["unfinished"], out["carried_over_to"]),
+                         ("1.3.0", [left["key"]], None))
+        self.assertEqual(out["release"]["status"], "released")
+        self.assertEqual(self.store.get_ticket(left["key"])["target_release"], "1.3.0")
+
+    def test_ship_without_unfinished_needs_no_flag(self):
+        self.store.create_release("app", {"version": "1.3.0"})
+        done = self.ticket(target_release="1.3.0")
+        self.store.update_ticket(done["key"], {"status": "done"})
+        out = self.store.ship_release("app", "1.3.0", {})
+        self.assertEqual((out["project_version"], out["unfinished"]), ("1.3.0", []))
+
     def test_ship_older_version_does_not_downgrade(self):
         self.store.create_release("app", {"version": "1.0.9"})
         self.store.ship_release("app", "1.0.9", {})
@@ -297,6 +339,19 @@ class TestHTTP(unittest.TestCase):
         self.assertEqual(self.call("DELETE", "/api/v1/projects/web")[0], 405)
         self.assertEqual(self.call("POST", "/api/v1/projects", {"slug": "y" * 10, "brief": "z" * 5000})[0], 400)
 
+    def test_ship_unfinished_http(self):
+        self.assertEqual(self.call("POST", "/api/v1/projects", {"slug": "shop", "key_prefix": "SHOP"})[0], 201)
+        status, t = self.call("POST", "/api/v1/projects/shop/tickets",
+                              {"title": "x", "type": "bug", "urgency": "P1", "target_release": "1.3.0"})
+        self.assertEqual(status, 201)
+        self.assertEqual(self.call("POST", "/api/v1/projects/shop/releases", {"version": "1.3.0"})[0], 201)
+        status, err = self.call("POST", "/api/v1/projects/shop/releases/1.3.0/ship", {})
+        self.assertEqual(status, 409)
+        self.assertIn(t["key"], json.dumps(err))
+        self.assertEqual(self.call("POST", "/api/v1/projects/shop/releases/1.3.0/ship", {"force": 1})[0], 400)
+        status, out = self.call("POST", "/api/v1/projects/shop/releases/1.3.0/ship", {"force": True})
+        self.assertEqual((status, out["unfinished"]), (200, [t["key"]]))
+
 
 class TestCLI(unittest.TestCase):
     def test_parse_since(self):
@@ -313,6 +368,11 @@ class TestCLI(unittest.TestCase):
                 cli.run(["--url", "http://127.0.0.1:1", "-p", "app", "release", "ship", "1.0.0", *extra])
         self.assertEqual(calls, [("POST", "/api/v1/projects/app/releases/1.0.0/ship", {}),
                                  ("POST", "/api/v1/projects/app/releases/1.0.0/ship", {"create": True})])
+
+    def test_release_ship_force_flag(self):
+        args = cli.build_parser().parse_args(["release", "ship", "1.3.0", "--force"])
+        self.assertTrue(args.force)
+        self.assertFalse(cli.build_parser().parse_args(["release", "ship", "1.3.0"]).force)
 
 
 if __name__ == "__main__":

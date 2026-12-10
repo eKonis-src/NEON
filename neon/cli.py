@@ -218,6 +218,7 @@ def build_parser() -> argparse.ArgumentParser:
     rs = r.add_parser("ship", help="mark released, bump project version")
     rs.add_argument("version")
     rs.add_argument("--carry-over-to", help="move unfinished tickets to this release")
+    rs.add_argument("--force", action="store_true", help="ship even if unfinished tickets still target it")
     rs.add_argument("--title")
     rs.add_argument("--notes")
     rs.add_argument("--create", action="store_true", help="create the release if it does not exist yet")
@@ -313,6 +314,8 @@ def run(argv=None) -> object:
             body["carry_over_to"] = args.carry_over_to
         if args.create:
             body["create"] = True
+        if args.force:
+            body["force"] = True
         return c.request("POST", f"{base}/{_q(args.version)}/ship", body)
     if cmd == "patchnotes":
         return c.request("GET", f"/api/v1/projects/{need_project()}/patchnotes", query={
