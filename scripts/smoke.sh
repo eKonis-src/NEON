@@ -22,6 +22,9 @@ step release;       neon release create 1.0.1 --title "Smoke fixes" | grep -q '"
 step ship-unknown;  { neon release ship 9.9.9 2>&1 || true; } | grep -q 'HTTP 404: release 9.9.9 not found'
 step ship;          neon release ship 1.0.1 | grep -q '"project_version": "1.0.1"'
 step patchnotes;    neon patchnotes --version 1.0.1 | grep -q 'Crash on save (SMK-1)'
+step attention;     neon ticket create --title "Unplanned" --type bug --urgency P2 >/dev/null
+                    neon summary --stale-days 30 | grep -q '"no_release": 1'
+step attention-bad; [[ $(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $NEON_TOKEN" "$NEON_URL/api/v1/projects/smoke/summary?stale_days=0") == 400 ]]
 step updates;       neon updates --since 1h | grep -q release_shipped
 step backup;        python3 -m neon.backup run | grep -q sha256
 step readiness;     neon health | grep -q '"status": "ok"'

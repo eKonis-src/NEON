@@ -122,7 +122,9 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("health", help="service readiness")
-    sub.add_parser("summary", help="project dashboard: brief, state, version, counts, urgent tickets")
+    sm = sub.add_parser("summary", help="project dashboard: brief, state, version, counts, urgent tickets,"
+                                        " attention items")
+    sm.add_argument("--stale-days", type=int, help="days a blocked ticket may go without updates (default 7)")
 
     # project
     proj = sub.add_parser("project", help="manage projects").add_subparsers(dest="action", required=True)
@@ -259,7 +261,8 @@ def run(argv=None) -> object:
         except urllib.error.URLError as e:
             raise SystemExit(f"neon: cannot reach {c.url} ({e.reason})") from None
     if cmd == "summary":
-        return c.request("GET", f"/api/v1/projects/{need_project()}/summary")
+        qs = f"?stale_days={args.stale_days}" if args.stale_days is not None else ""
+        return c.request("GET", f"/api/v1/projects/{need_project()}/summary{qs}")
     if cmd == "project":
         if action == "list":
             return c.request("GET", "/api/v1/projects")
