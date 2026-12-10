@@ -39,7 +39,11 @@ if [[ ! -f /etc/neon/neon.env ]]; then
   echo "    generated new API token"
 fi
 chown root:neon /etc/neon/neon.env; chmod 0640 /etc/neon/neon.env
-set -a; . /etc/neon/neon.env; set +a
+# runtime config, not in the repo
+set -a
+# shellcheck disable=SC1091
+. /etc/neon/neon.env
+set +a
 
 echo "==> systemd units"
 install -m 0644 "$REPO"/deploy/systemd/*.service "$REPO"/deploy/systemd/*.timer /etc/systemd/system/

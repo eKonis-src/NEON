@@ -17,13 +17,13 @@ step project;       neon project create smoke --prefix SMK --version 1.0.0 --bri
 export NEON_PROJECT=smoke
 step ticket;        neon ticket create --title "Crash on save" --type bug --urgency P1 --release 1.0.1 | grep -q SMK-1
 step suggest;       neon suggest-release --urgency P2 --type feature | grep -q '"1.1.0"'
-step close;         neon ticket update SMK-1 --status done --comment fixed | grep -q '"done"'
+step close;         neon ticket update SMK-1 --status "done" --comment fixed | grep -q '"done"'
 step ship;          neon release ship 1.0.1 | grep -q '"project_version": "1.0.1"'
 step patchnotes;    neon patchnotes --version 1.0.1 | grep -q 'Crash on save (SMK-1)'
 step updates;       neon updates --since 1h | grep -q release_shipped
 step backup;        python3 -m neon.backup run | grep -q sha256
 step readiness;     neon health | grep -q '"status": "ok"'
-step verify-backup; python3 -m neon.backup verify "$(ls "$NEON_BACKUP_DIR"/neon-*.db.gz | head -1)" | grep -q '"ok": true'
+step verify-backup; BK=("$NEON_BACKUP_DIR"/neon-*.db.gz); python3 -m neon.backup verify "${BK[0]}" | grep -q '"ok": true'
 step probe;         python3 -m neon.health --url "$NEON_URL" >/dev/null
 step metrics;       curl -fsS "$NEON_URL/metrics" | grep -q 'neon_tickets{project="smoke"'
 echo "smoke OK"
