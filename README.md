@@ -77,13 +77,16 @@ with a stated reason:
 ## CLI
 
 ```bash
-neon summary                                    # brief, state, version, counts, urgent tickets
+neon summary                                    # brief, state, version, counts, urgent + most reported tickets
 neon ticket list --status active --brief        # ongoing work (active = open,in_progress,blocked,in_review)
 neon ticket list --urgency P0,P1 -q "login"     # filter + search
 neon ticket list --since 7d --sort updated
+neon ticket list --status active --sort reports --brief   # most reported first (report_count DESC)
 neon ticket show APP-12 / history APP-12
 neon ticket create --title ... --type bug --urgency P1 --release 1.0.1   # or --json - for a full payload
 neon ticket update APP-12 --status done --comment "fixed in a1b2c3"
+neon ticket report APP-12 --feedback "<verbatim>" --source email --reporter bob   # duplicate report: report_count+1
+                                                # --feedback - reads the feedback from stdin
 neon updates --since 24h                        # audit-log activity feed
 neon suggest-release --urgency P2 --type feature
 neon release list | create 1.1.0 | update 1.1.0 --status in_progress | ship 1.1.0 --carry-over-to 1.1.1
@@ -110,13 +113,14 @@ change in the audit log.
 | `GET /metrics` | Prometheus text: ticket gauges, DB size, backup age, uptime |
 | `GET, POST /api/v1/projects` | list / create |
 | `GET, PATCH /api/v1/projects/{slug}` | brief, state, version, name, repo_url |
-| `GET /api/v1/projects/{slug}/summary` | dashboard |
+| `GET /api/v1/projects/{slug}/summary` | dashboard; `most_reported` = top 5 active tickets with `report_count` > 1 |
 | `GET /api/v1/projects/{slug}/events?since=` | activity feed |
 | `GET /api/v1/projects/{slug}/suggest-release?urgency=&type=` | release suggestion |
 | `GET /api/v1/projects/{slug}/patchnotes?version=\|since=&format=md\|json&include_chores=1&draft=1` | patch notes; `draft=1` (needs `version`) previews all non-wontfix/duplicate tickets of the version with their status |
 | `GET, POST /api/v1/projects/{slug}/releases` · `PATCH .../releases/{v}` · `POST .../releases/{v}/ship` | releases |
-| `GET, POST /api/v1/projects/{slug}/tickets` | filters: `status, urgency, type, release, component, assignee, tag, q, updated_since, sort, limit` |
-| `GET, PATCH /api/v1/tickets/{key}` · `POST .../comments` · `GET .../events` | single ticket |
+| `GET, POST /api/v1/projects/{slug}/tickets` | filters: `status, urgency, type, release, component, assignee, tag, q, updated_since, sort, limit`; `sort=urgency\|updated\|created\|reports` |
+| `GET, PATCH /api/v1/tickets/{key}` · `POST .../comments` · `GET .../events` | single ticket (GET includes `comments`, `report_count` and `reports`) |
+| `POST /api/v1/tickets/{key}/reports` | `{"feedback": "...", "source": "...", "reporter": "..."}` (feedback required): another report of the same issue. Increments `report_count`, bumps `updated_at`, logs a `report` event (body = feedback, field = source, new_value = reporter); returns the ticket (201) |
 
 Nothing is ever deleted through the API. Tickets are closed as `done`, `wontfix` or `duplicate`.
 

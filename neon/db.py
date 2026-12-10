@@ -85,6 +85,11 @@ MIGRATIONS: dict[int, str] = {
     CREATE INDEX ix_events_project_ts ON events(project_id, ts);
     CREATE INDEX ix_events_ticket_ts  ON events(ticket_id, ts);
     """,
+    # NEON-13: how many times a ticket's issue has been reported (1 = the original report).
+    5: """
+    ALTER TABLE tickets ADD COLUMN report_count INTEGER NOT NULL DEFAULT 1;
+    CREATE INDEX ix_tickets_project_reports ON tickets(project_id, report_count);
+    """,
 }
 
 SCHEMA_VERSION = max(MIGRATIONS)

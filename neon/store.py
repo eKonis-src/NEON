@@ -480,6 +480,14 @@ class Store:
                 (row["id"],),
             )
         ]
+        # report events store the source in `field` and the reporter in `new_value` (see add_report)
+        ticket["reports"] = [
+            dict(r) for r in conn.execute(
+                "SELECT ts, actor, field AS source, new_value AS reporter, body AS feedback FROM events"
+                " WHERE ticket_id=? AND kind='report' ORDER BY id",
+                (row["id"],),
+            )
+        ]
         return ticket
 
     def update_ticket(self, key: str, payload: dict, actor: str | None = None) -> dict:
@@ -531,6 +539,23 @@ class Store:
             raise Invalid("'body' is required")
         return self.update_ticket(key, {"comment": body}, actor)
 
+    def add_report(self, key: str, payload: dict, actor: str | None = None) -> dict:
+        """Record another report of the issue a ticket covers (a duplicate piece of feedback).
+
+        Increments report_count, bumps updated_at and logs a `report` event with
+        body = verbatim feedback, field = source, new_value = reporter.
+        """
+        feedback = _text(payload, "feedback", required=True, max_len=50000)
+        source = _text(payload, "source", max_len=200)
+        reporter = _text(payload, "reporter", max_len=200)
+        with self.tx() as conn:
+            row = self._ticket_row(conn, key)
+            conn.execute("UPDATE tickets SET report_count=report_count+1, updated_at=? WHERE id=?",
+                         (db.now(), row["id"]))
+            self._event(conn, row["project_id"], "report", actor, ticket_id=row["id"],
+                        field=source, new=reporter, body=feedback)
+        return self.get_ticket(key)
+
     def list_tickets(self, slug: str, filters: dict) -> list[dict]:
         conn = self.read()
         project = self._project_row(conn, slug)
@@ -576,9 +601,10 @@ class Store:
                 like = "%" + word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
                 args += [like, like, like, word.upper()]
         order = {"updated": "t.updated_at DESC", "created": "t.created_at DESC",
-                 "urgency": "t.urgency ASC, t.updated_at DESC"}.get(filters.get("sort") or "urgency")
+                 "urgency": "t.urgency ASC, t.updated_at DESC",
+                 "reports": "t.report_count DESC, t.updated_at DESC"}.get(filters.get("sort") or "urgency")
         if order is None:
-            raise Invalid("'sort' must be one of: urgency, updated, created")
+            raise Invalid("'sort' must be one of: urgency, updated, created, reports")
         try:
             limit = max(1, min(int(filters.get("limit") or 100), 1000))
         except ValueError:
@@ -639,6 +665,11 @@ class Store:
             f" WHERE project_id=? AND {active_in} AND urgency IN ('P0','P1')"
             " ORDER BY urgency, updated_at DESC LIMIT 20",
             (pid, *ACTIVE_STATUSES))]
+        most_reported = [_row(r) for r in conn.execute(
+            f"SELECT key, title, type, urgency, status, target_release, report_count, updated_at FROM tickets"
+            f" WHERE project_id=? AND {active_in} AND report_count>1"
+            " ORDER BY report_count DESC, updated_at DESC LIMIT 5",
+            (pid, *ACTIVE_STATUSES))]
         return {
             "project": _row(project),
             "tickets_by_status": by_status,
@@ -647,6 +678,7 @@ class Store:
             "active_by_type": by_type,
             "active_by_release": dict(sorted(by_release.items(), key=lambda kv: _semver_key(kv[0]))),
             "urgent_tickets": critical,
+            "most_reported": most_reported,
             "open_releases": self.list_releases(slug, status="planned,in_progress"),
             "urgency_scale": URGENCY_LABELS,
         }

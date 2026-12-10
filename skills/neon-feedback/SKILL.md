@@ -36,13 +36,24 @@ neon -p <slug> ticket list -q "safari login crash" --status active --brief
 ```
 
 Also try `--status closed` if it sounds like a regression. If an active ticket already covers it:
-do **not** create a new one; add the new evidence instead, and raise urgency if the new report
-shows wider impact:
+do **not** create a new one and do **not** just comment; record it as another report so it counts
+towards the ticket's `report_count` (this is what "most reported" queries use):
 
 ```bash
-neon ticket comment KEY-12 "Another report (source: support email, 2026-12-10): <verbatim summary>"
-neon ticket update KEY-12 --urgency P1 --rationale "now 3 independent reports incl. paying customer"
+neon ticket report KEY-12 --feedback "<the new feedback, verbatim>" --source support-email --reporter jane@customer.example
+# multi-line feedback: neon ticket report KEY-12 --feedback - --source slack <<'EOF' ... EOF
 ```
+
+The command returns the ticket with the new `report_count`. Then reconsider urgency: several
+independent reports (say 3+), a paying customer, or reports from different sources mean wider
+impact than the first report suggested. Raise urgency (and the release, via `suggest-release`) if so:
+
+```bash
+neon ticket update KEY-12 --urgency P1 --rationale "report_count 4: independent reports incl. paying customer"
+```
+
+Use a plain `neon ticket comment` only for extra context that is not a new report (e.g. a repro detail
+from the same reporter).
 
 If it matches a closed ticket, file a new `bug` ticket that references it ("possible regression of
 KEY-12") in the description.

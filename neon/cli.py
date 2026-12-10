@@ -178,6 +178,11 @@ def build_parser() -> argparse.ArgumentParser:
     cm = t.add_parser("comment")
     cm.add_argument("key")
     cm.add_argument("body")
+    rp = t.add_parser("report", help="record another report of the issue a ticket covers (bumps report_count)")
+    rp.add_argument("key")
+    rp.add_argument("--feedback", required=True, help="the new report, verbatim ('-' for stdin)")
+    rp.add_argument("--source", help="where it came from (slack, email, user-call...)")
+    rp.add_argument("--reporter")
     ls = t.add_parser("list")
     ls.add_argument("--status", help="comma list; 'active' = open,in_progress,blocked,in_review; 'closed'")
     ls.add_argument("--urgency", help="comma list, e.g. P0,P1")
@@ -188,7 +193,8 @@ def build_parser() -> argparse.ArgumentParser:
     ls.add_argument("--tag")
     ls.add_argument("-q", "--query", help="search words in key/title/description/feedback")
     ls.add_argument("--since", help="updated since: 24h, 7d, ISO date")
-    ls.add_argument("--sort", choices=["urgency", "updated", "created"])
+    ls.add_argument("--sort", choices=["urgency", "updated", "created", "reports"],
+                    help="reports = most reported first")
     ls.add_argument("--limit", type=int)
     ls.add_argument("--brief", action="store_true", help="compact one-line-per-ticket output")
 
@@ -289,12 +295,17 @@ def run(argv=None) -> object:
             return c.request("GET", f"/api/v1/tickets/{_q(args.key)}/events")
         if action == "comment":
             return c.request("POST", f"/api/v1/tickets/{_q(args.key)}/comments", {"body": args.body})
+        if action == "report":
+            body = _payload(args, {"source": "source", "reporter": "reporter"})
+            body["feedback"] = _read_text(None, args.feedback) if args.feedback == "-" else args.feedback
+            return c.request("POST", f"/api/v1/tickets/{_q(args.key)}/reports", body)
         tickets = c.request("GET", f"/api/v1/projects/{need_project()}/tickets", query={
             "status": args.status, "urgency": args.urgency, "type": args.type, "release": args.release,
             "component": args.component, "assignee": args.assignee, "tag": args.tag, "q": args.query,
             "updated_since": parse_since(args.since), "sort": args.sort, "limit": args.limit})
         if args.brief:
-            return [{k: t[k] for k in ("key", "urgency", "type", "status", "target_release", "title", "updated_at")}
+            return [{k: t.get(k) for k in ("key", "urgency", "type", "status", "target_release", "report_count",
+                                           "title", "updated_at")}
                     for t in tickets]
         return tickets
     if cmd == "updates":

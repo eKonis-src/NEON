@@ -17,6 +17,9 @@ step project;       neon project create smoke --prefix SMK --version 1.0.0 --bri
 export NEON_PROJECT=smoke
 step ticket;        neon ticket create --title "Crash on save" --type bug --urgency P1 --release 1.0.1 | grep -q SMK-1
 step suggest;       neon suggest-release --urgency P2 --type feature | grep -q '"1.1.0"'
+step report;       neon ticket report SMK-1 --feedback "Crashes for me too" --source email | grep -q '"report_count": 2'
+step most-reported; neon summary | grep -A3 '"most_reported"' | grep -q SMK-1
+step sort-reports;  neon ticket list --sort reports --brief | grep -q '"report_count": 2'
 step close;         neon ticket update SMK-1 --status "done" --comment fixed | grep -q '"done"'
 step release;       neon release create 1.0.1 --title "Smoke fixes" | grep -q '"planned"'
 step ship-unknown;  { neon release ship 9.9.9 2>&1 || true; } | grep -q 'HTTP 404: release 9.9.9 not found'
