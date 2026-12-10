@@ -63,6 +63,10 @@ no release record fails with 404 and leaves the project version untouched, so a 
 user deliberately wants to record and ship a release that was never planned; it then inserts it
 as released, using `--title` / `--notes`.
 
+`ship` is the only way to mark a release released: `release create/update --status released`
+is refused with **400** pointing back to `release ship` (or `ship --create` for a release that
+doesn't exist yet). Never try to work around it.
+
 `ship` marks the release released, sets `released_at`, bumps the project's `version` (if
 newer) and, with `--carry-over-to`, moves unfinished tickets to the next release (recorded in
 each ticket's history).

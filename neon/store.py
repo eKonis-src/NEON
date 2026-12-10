@@ -295,6 +295,11 @@ class Store:
         version = _text(payload, "version", required=True, max_len=64)
         parse_semver(version)
         status = _choice(payload, "status", RELEASE_STATUSES) or "planned"
+        if status == "released":
+            raise Invalid(f"cannot create release {version} as released; plan it and ship it with"
+                          f" 'neon release ship {version}' (POST .../releases/{version}/ship), or record"
+                          f" and ship it in one step with 'neon release ship {version} --create'"
+                          " (\"create\": true)")
         ts = db.now()
         with self.tx() as conn:
             project = self._project_row(conn, slug)
@@ -304,7 +309,7 @@ class Store:
                     "created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
                     (project["id"], version, status, _text(payload, "title", max_len=200),
                      _text(payload, "notes", max_len=50000) or "", _text(payload, "target_date", max_len=40),
-                     ts if status == "released" else None, ts, ts),
+                     None, ts, ts),
                 )
             except sqlite3.IntegrityError:
                 raise Conflict(f"release {version} already exists") from None
@@ -320,8 +325,10 @@ class Store:
             fields = {}
             if "status" in payload:
                 fields["status"] = _choice(payload, "status", RELEASE_STATUSES, required=True)
-                if fields["status"] == "released" and not rel["released_at"]:
-                    fields["released_at"] = db.now()
+                if fields["status"] == "released":
+                    raise Invalid(f"status 'released' cannot be set by update; ship the release with"
+                                  f" 'neon release ship {version}' (POST .../releases/{version}/ship), which"
+                                  " checks unfinished tickets and bumps the project version")
             for f, max_len in (("title", 200), ("notes", 50000), ("target_date", 40)):
                 if f in payload:
                     fields[f] = _text(payload, f, max_len=max_len)
