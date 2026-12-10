@@ -133,6 +133,10 @@ def _confidence(payload: dict):
     return c
 
 
+def _upper(value: str | None) -> str | None:
+    return value.upper() if value else value
+
+
 def _row(row: sqlite3.Row | None) -> dict | None:
     if row is None:
         return None
@@ -203,6 +207,32 @@ class Store:
         if row is None:
             raise NotFound(f"ticket '{key}' not found")
         return row
+
+    def _duplicate_target(self, conn, project_id: int, key: str | None, target: str) -> sqlite3.Row:
+        """Validate `key` duplicate_of `target`: same project, not itself, no cycle. Returns the target row."""
+        if key is not None and target == key:
+            raise Invalid(f"'duplicate_of': {key} cannot be a duplicate of itself")
+        row = conn.execute("SELECT * FROM tickets WHERE key=?", (target,)).fetchone()
+        if row is None:
+            raise Invalid(f"'duplicate_of': ticket {target} does not exist")
+        if row["project_id"] != project_id:
+            raise Invalid(f"'duplicate_of': {target} belongs to another project;"
+                          " duplicates must be in the same project")
+        seen, cur, chain = set(), row, [target]
+        while key is not None and cur is not None and cur["duplicate_of"] and cur["key"] not in seen:
+            seen.add(cur["key"])
+            nxt = cur["duplicate_of"].strip().upper()
+            chain.append(nxt)
+            if nxt == key:
+                raise Invalid(f"'duplicate_of': marking {key} as duplicate of {target} would create a cycle"
+                              f" ({key} -> {' -> '.join(chain)})")
+            cur = conn.execute("SELECT key, duplicate_of FROM tickets WHERE key=?", (nxt,)).fetchone()
+        return row
+
+    def _duplicate_linked(self, conn, target: sqlite3.Row, key: str, actor: str | None):
+        """Back-reference on the surviving ticket's own history."""
+        self._event(conn, target["project_id"], "duplicate_linked", actor, ticket_id=target["id"],
+                    field="duplicated_by", new=key, body=f"{key} marked as duplicate of this ticket")
 
     # ------------------------------------------------------------------ projects
     def create_project(self, payload: dict, actor: str | None = None) -> dict:
@@ -446,14 +476,18 @@ class Store:
             "source": _text(payload, "source", max_len=200),
             "ai_rationale": _text(payload, "ai_rationale", max_len=10000),
             "confidence": _confidence(payload),
-            "duplicate_of": _text(payload, "duplicate_of", max_len=30),
+            "duplicate_of": _upper(_text(payload, "duplicate_of", max_len=30)),
         }
+        if values["status"] == "duplicate" and not values["duplicate_of"]:
+            raise Invalid("status 'duplicate' requires 'duplicate_of' (the ticket this one duplicates)")
         ts = db.now()
         with self.tx() as conn:
             project = self._project_row(conn, slug)
             seq = project["ticket_seq"] + 1
             conn.execute("UPDATE projects SET ticket_seq=? WHERE id=?", (seq, project["id"]))
             key = f"{project['key_prefix']}-{seq}"
+            target = (self._duplicate_target(conn, project["id"], key, values["duplicate_of"])
+                      if values["duplicate_of"] else None)
             closed_at = ts if values["status"] in CLOSED_STATUSES else None
             cols = ", ".join(values)
             cur = conn.execute(
@@ -463,6 +497,8 @@ class Store:
             )
             self._event(conn, project["id"], "ticket_created", actor, ticket_id=cur.lastrowid,
                         body=f"{values['type']}/{values['urgency']}: {title}")
+            if target is not None:
+                self._duplicate_linked(conn, target, key, actor)
         return self.get_ticket(key)
 
     def get_ticket(self, key: str) -> dict:
@@ -491,6 +527,8 @@ class Store:
                 updates[f] = _text(payload, f, required=(f == "title"), max_len=max_len)
         if "description" in updates and updates["description"] is None:
             updates["description"] = ""
+        if "duplicate_of" in updates:
+            updates["duplicate_of"] = _upper(updates["duplicate_of"])
         for f, choices in (("type", TYPES), ("urgency", URGENCIES), ("status", STATUSES)):
             if f in payload:
                 updates[f] = _choice(payload, f, choices, required=True)
@@ -507,6 +545,14 @@ class Store:
         with self.tx() as conn:
             row = self._ticket_row(conn, key)
             changed = {k: v for k, v in updates.items() if row[k] != v}
+            target = None
+            if "status" in changed or "duplicate_of" in changed:
+                dup = changed.get("duplicate_of", row["duplicate_of"])
+                if changed.get("status", row["status"]) == "duplicate" and not dup:
+                    raise Invalid("status 'duplicate' requires 'duplicate_of' (the ticket this one duplicates),"
+                                  " set on the ticket or in the same request")
+                if changed.get("duplicate_of"):
+                    target = self._duplicate_target(conn, row["project_id"], row["key"], changed["duplicate_of"])
             if "status" in changed:
                 if changed["status"] in CLOSED_STATUSES and row["status"] not in CLOSED_STATUSES:
                     changed["closed_at"] = ts
@@ -521,6 +567,8 @@ class Store:
                     long = k in ("description", "ai_rationale")
                     self._event(conn, row["project_id"], "ticket_updated", actor, ticket_id=row["id"], field=k,
                                 old=None if long else row[k], new=None if long else v)
+                if target is not None:
+                    self._duplicate_linked(conn, target, row["key"], actor)
             if comment:
                 conn.execute("UPDATE tickets SET updated_at=? WHERE id=?", (ts, row["id"]))
                 self._event(conn, row["project_id"], "comment", actor, ticket_id=row["id"], body=comment)

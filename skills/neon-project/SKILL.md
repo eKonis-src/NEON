@@ -50,8 +50,16 @@ neon ticket comment ACME-12 "repro steps confirmed on staging"
 ```
 
 Always add a `--comment` explaining *why* for status changes other than starting work, and a
-`--rationale` when you change urgency or release. When closing as duplicate, also comment on
-the surviving ticket with any new information from the duplicate.
+`--rationale` when you change urgency or release.
+
+Duplicates: `--status duplicate` needs `--duplicate-of` (in the same command, or already set on
+the ticket). The target must be an existing ticket in the **same project**, not the ticket
+itself, and must not form a cycle (A dup of B while B is dup of A, or longer chains); otherwise
+NEON answers 400 and nothing changes. Keys are case-insensitive (`acme-12` → `ACME-12`). Point
+duplicates at the surviving ticket rather than at another duplicate. The surviving ticket
+automatically gets a `duplicate_linked` event ("ACME-13 marked as duplicate of this ticket") in
+its history; still comment on it with any new information from the duplicate. To undo, reopen
+and clear in one command: `neon ticket update ACME-13 --status open --duplicate-of ""`.
 
 If the user asks to close tickets in bulk (e.g. "everything merged in this PR"), list the
 matching tickets first, confirm, then update each.

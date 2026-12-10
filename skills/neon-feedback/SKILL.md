@@ -47,6 +47,11 @@ neon ticket update KEY-12 --urgency P1 --rationale "now 3 independent reports in
 If it matches a closed ticket, file a new `bug` ticket that references it ("possible regression of
 KEY-12") in the description.
 
+If you only spot the overlap after filing (e.g. two items of one batch describe the same
+problem), close the newer one with `--status duplicate --duplicate-of KEY-12`. `duplicate_of`
+must name an existing ticket in the same project (not itself, no cycles) or NEON rejects it with
+400; the surviving ticket gets a `duplicate_linked` event so its history shows the back-reference.
+
 ## 4. Classify
 
 | type          | use when |

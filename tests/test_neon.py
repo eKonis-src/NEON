@@ -250,7 +250,8 @@ class TestReleases(StoreCase):
         def make(title, status, **kw):
             t = self.ticket(title=title, **{"target_release": "1.3.0", **kw})
             if status != "open":
-                self.store.update_ticket(t["key"], {"status": status})
+                dup = {"duplicate_of": "APP-1"} if status == "duplicate" else {}
+                self.store.update_ticket(t["key"], {"status": status, **dup})
             return t["key"]
         make("Open bug", "open", component="store")              # APP-1
         make("Busy bug", "in_progress")                          # APP-2
