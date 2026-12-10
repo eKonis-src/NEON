@@ -1,0 +1,138 @@
+"""SQLite connection handling and schema migrations.
+
+Migrations are append-only: add a new entry to MIGRATIONS, never edit an old one.
+The applied version is tracked in PRAGMA user_version.
+"""
+from __future__ import annotations
+
+import os
+import sqlite3
+from datetime import datetime, timezone
+
+MIGRATIONS: dict[int, str] = {
+    1: """
+    CREATE TABLE projects (
+        id           INTEGER PRIMARY KEY,
+        slug         TEXT NOT NULL UNIQUE,
+        name         TEXT NOT NULL,
+        key_prefix   TEXT NOT NULL UNIQUE,
+        brief        TEXT NOT NULL DEFAULT '',
+        state        TEXT NOT NULL DEFAULT '',
+        version      TEXT NOT NULL DEFAULT '0.0.0',
+        repo_url     TEXT,
+        ticket_seq   INTEGER NOT NULL DEFAULT 0,
+        created_at   TEXT NOT NULL,
+        updated_at   TEXT NOT NULL
+    );
+
+    CREATE TABLE releases (
+        id           INTEGER PRIMARY KEY,
+        project_id   INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        version      TEXT NOT NULL,
+        status       TEXT NOT NULL DEFAULT 'planned'
+                     CHECK (status IN ('planned','in_progress','released','cancelled')),
+        title        TEXT,
+        notes        TEXT NOT NULL DEFAULT '',
+        target_date  TEXT,
+        released_at  TEXT,
+        created_at   TEXT NOT NULL,
+        updated_at   TEXT NOT NULL,
+        UNIQUE (project_id, version)
+    );
+
+    CREATE TABLE tickets (
+        id             INTEGER PRIMARY KEY,
+        project_id     INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        key            TEXT NOT NULL UNIQUE,
+        title          TEXT NOT NULL,
+        description    TEXT NOT NULL DEFAULT '',
+        raw_feedback   TEXT,
+        type           TEXT NOT NULL CHECK (type IN
+                       ('bug','feature','improvement','performance','security','docs','chore','question')),
+        urgency        TEXT NOT NULL CHECK (urgency IN ('P0','P1','P2','P3')),
+        status         TEXT NOT NULL DEFAULT 'open' CHECK (status IN
+                       ('open','in_progress','blocked','in_review','done','wontfix','duplicate')),
+        target_release TEXT,
+        component      TEXT,
+        tags           TEXT NOT NULL DEFAULT '[]',
+        reporter       TEXT,
+        assignee       TEXT,
+        source         TEXT,
+        ai_rationale   TEXT,
+        confidence     REAL CHECK (confidence IS NULL OR (confidence >= 0 AND confidence <= 1)),
+        duplicate_of   TEXT,
+        created_at     TEXT NOT NULL,
+        updated_at     TEXT NOT NULL,
+        closed_at      TEXT
+    );
+    CREATE INDEX ix_tickets_project_status  ON tickets(project_id, status);
+    CREATE INDEX ix_tickets_project_updated ON tickets(project_id, updated_at);
+    CREATE INDEX ix_tickets_project_release ON tickets(project_id, target_release);
+
+    -- Append-only audit log: every change to a ticket/project/release lands here.
+    CREATE TABLE events (
+        id          INTEGER PRIMARY KEY,
+        project_id  INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        ticket_id   INTEGER REFERENCES tickets(id) ON DELETE CASCADE,
+        ts          TEXT NOT NULL,
+        actor       TEXT,
+        kind        TEXT NOT NULL,
+        field       TEXT,
+        old_value   TEXT,
+        new_value   TEXT,
+        body        TEXT
+    );
+    CREATE INDEX ix_events_project_ts ON events(project_id, ts);
+    CREATE INDEX ix_events_ticket_ts  ON events(ticket_id, ts);
+    """,
+}
+
+SCHEMA_VERSION = max(MIGRATIONS)
+
+
+def now() -> str:
+    """UTC timestamp, ISO-8601 with milliseconds; lexicographically sortable."""
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def connect(path: str) -> sqlite3.Connection:
+    """Open a connection in autocommit mode; callers use explicit transactions."""
+    if path != ":memory:":
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    conn = sqlite3.connect(path, timeout=15, isolation_level=None, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute("PRAGMA foreign_keys=ON")
+    conn.execute("PRAGMA busy_timeout=15000")
+    return conn
+
+
+def schema_version(conn: sqlite3.Connection) -> int:
+    return conn.execute("PRAGMA user_version").fetchone()[0]
+
+
+def migrate(conn: sqlite3.Connection) -> int:
+    """Apply pending migrations atomically. Returns the resulting schema version."""
+    current = schema_version(conn)
+    if current > SCHEMA_VERSION:
+        raise RuntimeError(
+            f"database schema v{current} is newer than this NEON build (v{SCHEMA_VERSION})"
+        )
+    for version in sorted(v for v in MIGRATIONS if v > current):
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            for statement in _split(MIGRATIONS[version]):
+                conn.execute(statement)
+            conn.execute(f"PRAGMA user_version={version}")
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+    return schema_version(conn)
+
+
+def _split(script: str) -> list[str]:
+    """Split a migration script into statements (no semicolons inside literals)."""
+    lines = [ln for ln in script.splitlines() if not ln.strip().startswith("--")]
+    return [s.strip() for s in "\n".join(lines).split(";") if s.strip()]

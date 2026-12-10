@@ -1,0 +1,333 @@
+"""`neon` command-line client — the interface Claude skills use.
+
+Configuration (first match wins):
+  --url / --token / -p flags
+  NEON_URL, NEON_TOKEN, NEON_PROJECT, NEON_ACTOR environment variables
+  ~/.config/neon/config.json  {"url": ..., "token": ..., "default_project": ..., "actor": ...}
+
+All output is JSON (patch notes default to Markdown). Errors go to stderr with a non-zero exit.
+"""
+from __future__ import annotations
+
+import argparse
+import getpass
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timedelta, timezone
+
+CONFIG_PATH = os.path.expanduser(os.environ.get("NEON_CONFIG", "~/.config/neon/config.json"))
+
+
+def load_config() -> dict:
+    try:
+        with open(CONFIG_PATH) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def parse_since(value: str | None) -> str | None:
+    """Accepts 30m / 24h / 7d / 2w or an ISO date/time; returns a UTC ISO timestamp."""
+    if not value:
+        return None
+    m = re.fullmatch(r"(\d+)\s*([mhdw])", value.strip())
+    if m:
+        n, unit = int(m.group(1)), m.group(2)
+        delta = {"m": timedelta(minutes=n), "h": timedelta(hours=n),
+                 "d": timedelta(days=n), "w": timedelta(weeks=n)}[unit]
+        dt = datetime.now(timezone.utc) - delta
+    else:
+        try:
+            dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            raise SystemExit(f"neon: can't parse time {value!r} (use 24h, 7d, or ISO 2026-01-31)") from None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+class Client:
+    def __init__(self, url: str, token: str | None, actor: str):
+        self.url, self.token, self.actor = url.rstrip("/"), token, actor
+
+    def request(self, method: str, path: str, body: dict | None = None, query: dict | None = None):
+        q = {k: v for k, v in (query or {}).items() if v not in (None, "", False)}
+        url = self.url + path + ("?" + urllib.parse.urlencode(q) if q else "")
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(url, data=data, method=method)
+        req.add_header("Accept", "application/json")
+        req.add_header("X-Neon-Actor", self.actor)
+        if data is not None:
+            req.add_header("Content-Type", "application/json")
+        if self.token:
+            req.add_header("Authorization", f"Bearer {self.token}")
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                raw = r.read().decode()
+                ctype = r.headers.get("Content-Type", "")
+        except urllib.error.HTTPError as e:
+            raw = e.read().decode(errors="replace")
+            try:
+                msg = json.loads(raw).get("error", raw)
+            except ValueError:
+                msg = raw
+            raise SystemExit(f"neon: HTTP {e.code}: {msg}") from None
+        except urllib.error.URLError as e:
+            raise SystemExit(f"neon: cannot reach {self.url} ({e.reason}). Is the service running?") from None
+        return json.loads(raw) if "json" in ctype else raw
+
+
+def _q(s: str) -> str:
+    return urllib.parse.quote(s, safe="")
+
+
+def _read_text(value: str | None, file: str | None) -> str | None:
+    if file:
+        return sys.stdin.read() if file == "-" else open(file).read()
+    return value
+
+
+def _payload(args, mapping: dict) -> dict:
+    out = {}
+    for arg, field in mapping.items():
+        v = getattr(args, arg, None)
+        if v is not None:
+            out[field] = v
+    if getattr(args, "json_payload", None):
+        extra = json.load(sys.stdin) if args.json_payload == "-" else json.load(open(args.json_payload))
+        out = {**extra, **out}
+    return out
+
+
+TICKET_FIELDS = {
+    "title": "title", "description": "description", "feedback": "raw_feedback", "type": "type",
+    "urgency": "urgency", "status": "status", "release": "target_release", "component": "component",
+    "tags": "tags", "reporter": "reporter", "assignee": "assignee", "source": "source",
+    "rationale": "ai_rationale", "confidence": "confidence", "duplicate_of": "duplicate_of",
+}
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="neon", description="NEON ticket service client",
+                                formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
+    p.add_argument("--url")
+    p.add_argument("--token")
+    p.add_argument("--actor", help="who is acting (recorded in the audit log)")
+    p.add_argument("-p", "--project", help="project slug (default: NEON_PROJECT or config default_project)")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("health", help="service readiness")
+    sub.add_parser("summary", help="project dashboard: brief, state, version, counts, urgent tickets")
+
+    # project
+    proj = sub.add_parser("project", help="manage projects").add_subparsers(dest="action", required=True)
+    proj.add_parser("list")
+    proj.add_parser("show").add_argument("slug", nargs="?")
+    c = proj.add_parser("create")
+    c.add_argument("slug")
+    c.add_argument("--name")
+    c.add_argument("--prefix", dest="key_prefix", help="ticket key prefix, e.g. NEON")
+    c.add_argument("--version")
+    c.add_argument("--brief")
+    c.add_argument("--brief-file")
+    c.add_argument("--state")
+    c.add_argument("--repo-url")
+    u = proj.add_parser("update")
+    u.add_argument("slug", nargs="?")
+    u.add_argument("--name")
+    u.add_argument("--version")
+    u.add_argument("--brief")
+    u.add_argument("--brief-file", help="read brief from file ('-' for stdin)")
+    u.add_argument("--state")
+    u.add_argument("--state-file", help="read state from file ('-' for stdin)")
+    u.add_argument("--repo-url")
+
+    # tickets
+    t = sub.add_parser("ticket", help="manage tickets").add_subparsers(dest="action", required=True)
+    for name in ("create", "update"):
+        tp = t.add_parser(name)
+        if name == "update":
+            tp.add_argument("key")
+            tp.add_argument("--comment")
+        tp.add_argument("--title")
+        tp.add_argument("--description")
+        tp.add_argument("--feedback", help="the original, verbatim feedback")
+        tp.add_argument("--type", choices=["bug", "feature", "improvement", "performance", "security",
+                                           "docs", "chore", "question"])
+        tp.add_argument("--urgency", choices=["P0", "P1", "P2", "P3"])
+        tp.add_argument("--status", choices=["open", "in_progress", "blocked", "in_review", "done",
+                                             "wontfix", "duplicate"])
+        tp.add_argument("--release", help="target release version, or 'backlog'")
+        tp.add_argument("--component")
+        tp.add_argument("--tags", help="comma separated")
+        tp.add_argument("--reporter")
+        tp.add_argument("--assignee")
+        tp.add_argument("--source", help="where the feedback came from (slack, email, user-call...)")
+        tp.add_argument("--rationale", help="why this classification/urgency/release")
+        tp.add_argument("--confidence", type=float, help="0..1 classification confidence")
+        tp.add_argument("--duplicate-of")
+        tp.add_argument("--json", dest="json_payload", metavar="FILE",
+                        help="read the full payload as JSON from FILE or '-' (flags override)")
+    t.add_parser("show").add_argument("key")
+    t.add_parser("history").add_argument("key")
+    cm = t.add_parser("comment")
+    cm.add_argument("key")
+    cm.add_argument("body")
+    ls = t.add_parser("list")
+    ls.add_argument("--status", help="comma list; 'active' = open,in_progress,blocked,in_review; 'closed'")
+    ls.add_argument("--urgency", help="comma list, e.g. P0,P1")
+    ls.add_argument("--type", help="comma list")
+    ls.add_argument("--release", help="version, or 'none' for unscheduled/backlog")
+    ls.add_argument("--component")
+    ls.add_argument("--assignee")
+    ls.add_argument("--tag")
+    ls.add_argument("-q", "--query", help="search words in key/title/description/feedback")
+    ls.add_argument("--since", help="updated since: 24h, 7d, ISO date")
+    ls.add_argument("--sort", choices=["urgency", "updated", "created"])
+    ls.add_argument("--limit", type=int)
+    ls.add_argument("--brief", action="store_true", help="compact one-line-per-ticket output")
+
+    up = sub.add_parser("updates", help="activity feed (audit log) for a project")
+    up.add_argument("--since", default="24h")
+    up.add_argument("--limit", type=int)
+
+    sr = sub.add_parser("suggest-release", help="semver-based release suggestion")
+    sr.add_argument("--urgency", required=True, choices=["P0", "P1", "P2", "P3"])
+    sr.add_argument("--type", required=True)
+
+    # releases
+    r = sub.add_parser("release", help="manage releases").add_subparsers(dest="action", required=True)
+    r.add_parser("list").add_argument("--status")
+    rc = r.add_parser("create")
+    rc.add_argument("version")
+    rc.add_argument("--title")
+    rc.add_argument("--notes")
+    rc.add_argument("--target-date")
+    rc.add_argument("--status", choices=["planned", "in_progress", "released", "cancelled"])
+    ru = r.add_parser("update")
+    ru.add_argument("version")
+    ru.add_argument("--title")
+    ru.add_argument("--notes")
+    ru.add_argument("--target-date")
+    ru.add_argument("--status", choices=["planned", "in_progress", "released", "cancelled"])
+    rs = r.add_parser("ship", help="mark released, bump project version")
+    rs.add_argument("version")
+    rs.add_argument("--carry-over-to", help="move unfinished tickets to this release")
+    rs.add_argument("--title")
+    rs.add_argument("--notes")
+
+    pn = sub.add_parser("patchnotes", help="generate patch notes")
+    g = pn.add_mutually_exclusive_group(required=True)
+    g.add_argument("--version")
+    g.add_argument("--since", help="done since: 7d, ISO date")
+    pn.add_argument("--format", choices=["md", "json"], default="md")
+    pn.add_argument("--include-chores", action="store_true")
+    return p
+
+
+def run(argv=None) -> object:
+    args = build_parser().parse_args(argv)
+    cfg = load_config()
+    url = args.url or os.environ.get("NEON_URL") or cfg.get("url") or "http://127.0.0.1:6366"
+    token = args.token or os.environ.get("NEON_TOKEN") or cfg.get("token")
+    actor = args.actor or os.environ.get("NEON_ACTOR") or cfg.get("actor") or f"cli:{getpass.getuser()}"
+    project = args.project or os.environ.get("NEON_PROJECT") or cfg.get("default_project")
+    c = Client(url, token, actor)
+
+    def need_project(explicit: str | None = None) -> str:
+        slug = explicit or project
+        if not slug:
+            raise SystemExit("neon: no project given (use -p SLUG, NEON_PROJECT, or default_project in config)")
+        return _q(slug)
+
+    cmd, action = args.cmd, getattr(args, "action", None)
+    if cmd == "health":
+        try:
+            with urllib.request.urlopen(f"{c.url}/readyz", timeout=10) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as e:
+            return json.loads(e.read())
+        except urllib.error.URLError as e:
+            raise SystemExit(f"neon: cannot reach {c.url} ({e.reason})") from None
+    if cmd == "summary":
+        return c.request("GET", f"/api/v1/projects/{need_project()}/summary")
+    if cmd == "project":
+        if action == "list":
+            return c.request("GET", "/api/v1/projects")
+        if action == "show":
+            return c.request("GET", f"/api/v1/projects/{need_project(args.slug)}")
+        body = _payload(args, {"name": "name", "version": "version", "brief": "brief",
+                               "state": "state", "repo_url": "repo_url"})
+        if args.brief_file:
+            body["brief"] = _read_text(None, args.brief_file)
+        if action == "create":
+            body["slug"] = args.slug
+            if args.key_prefix:
+                body["key_prefix"] = args.key_prefix
+            return c.request("POST", "/api/v1/projects", body)
+        if getattr(args, "state_file", None):
+            body["state"] = _read_text(None, args.state_file)
+        return c.request("PATCH", f"/api/v1/projects/{need_project(args.slug)}", body)
+    if cmd == "ticket":
+        if action in ("create", "update"):
+            body = _payload(args, {**TICKET_FIELDS, "comment": "comment"})
+            if action == "create":
+                return c.request("POST", f"/api/v1/projects/{need_project()}/tickets", body)
+            return c.request("PATCH", f"/api/v1/tickets/{_q(args.key)}", body)
+        if action == "show":
+            return c.request("GET", f"/api/v1/tickets/{_q(args.key)}")
+        if action == "history":
+            return c.request("GET", f"/api/v1/tickets/{_q(args.key)}/events")
+        if action == "comment":
+            return c.request("POST", f"/api/v1/tickets/{_q(args.key)}/comments", {"body": args.body})
+        tickets = c.request("GET", f"/api/v1/projects/{need_project()}/tickets", query={
+            "status": args.status, "urgency": args.urgency, "type": args.type, "release": args.release,
+            "component": args.component, "assignee": args.assignee, "tag": args.tag, "q": args.query,
+            "updated_since": parse_since(args.since), "sort": args.sort, "limit": args.limit})
+        if args.brief:
+            return [{k: t[k] for k in ("key", "urgency", "type", "status", "target_release", "title", "updated_at")}
+                    for t in tickets]
+        return tickets
+    if cmd == "updates":
+        return c.request("GET", f"/api/v1/projects/{need_project()}/events",
+                         query={"since": parse_since(args.since), "limit": args.limit})
+    if cmd == "suggest-release":
+        return c.request("GET", f"/api/v1/projects/{need_project()}/suggest-release",
+                         query={"urgency": args.urgency, "type": args.type})
+    if cmd == "release":
+        base = f"/api/v1/projects/{need_project()}/releases"
+        if action == "list":
+            return c.request("GET", base, query={"status": args.status})
+        body = _payload(args, {"title": "title", "notes": "notes", "target_date": "target_date", "status": "status"})
+        if action == "create":
+            return c.request("POST", base, {**body, "version": args.version})
+        if action == "update":
+            return c.request("PATCH", f"{base}/{_q(args.version)}", body)
+        if args.carry_over_to:
+            body["carry_over_to"] = args.carry_over_to
+        return c.request("POST", f"{base}/{_q(args.version)}/ship", body)
+    if cmd == "patchnotes":
+        return c.request("GET", f"/api/v1/projects/{need_project()}/patchnotes", query={
+            "version": args.version, "since": parse_since(args.since), "format": args.format,
+            "include_chores": "1" if args.include_chores else None})
+    raise SystemExit(f"neon: unknown command {cmd}")
+
+
+def main(argv=None) -> int:
+    out = run(argv)
+    if isinstance(out, str):
+        sys.stdout.write(out if out.endswith("\n") else out + "\n")
+    else:
+        print(json.dumps(out, indent=2, ensure_ascii=False))
+        if isinstance(out, dict) and out.get("status") == "fail":
+            return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

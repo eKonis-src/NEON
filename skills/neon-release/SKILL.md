@@ -1,0 +1,59 @@
+---
+name: neon-release
+description: Release management in NEON — generate patch notes / changelogs / release announcements from completed tickets, plan releases, ship a release (bumping the project version and carrying over unfinished work). Use when the user asks for patch notes, release notes, a changelog, "what shipped", "write the announcement for 1.4", "cut/ship/tag the release", or "plan the next release".
+---
+
+# NEON releases & patch notes
+
+Versions are semver. A ticket is "in" a release when its `target_release` equals that version;
+it counts toward patch notes once its status is `done`.
+
+## Patch notes
+
+1. Get the raw material as structured JSON (includes descriptions):
+   ```bash
+   neon -p X patchnotes --version 1.4.0 --format json
+   # or for a period instead of a version:
+   neon -p X patchnotes --since 14d --format json
+   ```
+   `neon -p X patchnotes --version 1.4.0` gives a plain Markdown baseline grouped by
+   Security / New features / Improvements / Performance / Bug fixes / Documentation.
+   Chores are excluded unless `--include-chores`.
+2. Also read `neon -p X summary` (brief + state) so the tone matches the product and audience.
+3. Rewrite for the audience the user asked for (default: end users):
+   - **User-facing notes**: lead with the 1–3 most valuable changes in a short intro, then
+     grouped bullets in plain language describing the benefit ("Login no longer fails on
+     Safari"), not the implementation. Drop internal-only items. Keep ticket keys only if the
+     user wants them.
+   - **Internal changelog**: keep every item with keys, components and anything risky
+     (migrations, config changes, breaking behaviour) called out under **Upgrade notes**.
+   - **Announcement** (blog/Slack/email): 1 headline, short paragraph, 3–5 highlights.
+   Never invent changes that aren't backed by a ticket. If the release has zero done
+   tickets, say so instead of padding.
+4. Before writing, check for gaps: `neon -p X ticket list --release 1.4.0 --status active` —
+   tell the user what is still unfinished in that release.
+5. If the user wants the notes saved, store them on the release record:
+   `neon -p X release update 1.4.0 --notes "$(cat notes.md)"` (or a file of their choosing).
+
+## Planning
+
+- See what's planned: `neon -p X release list --status planned,in_progress` (shows
+  `tickets_total` / `tickets_done`).
+- Create: `neon -p X release create 1.5.0 --title "Onboarding" --target-date 2027-01-15`.
+- Start work: `neon -p X release update 1.5.0 --status in_progress`.
+- Re-target tickets: `neon ticket update KEY-9 --release 1.5.0 --comment "moved: scope"`.
+
+## Shipping
+
+Only when the user explicitly says to ship / cut / mark released:
+
+```bash
+neon -p X ticket list --release 1.4.0 --status active --brief     # show what's unfinished first
+neon -p X --actor claude release ship 1.4.0 --carry-over-to 1.4.1
+```
+
+`ship` marks the release released, sets `released_at`, bumps the project's `version` (if
+newer) and, with `--carry-over-to`, moves unfinished tickets to the next release (recorded in
+each ticket's history). Without it, unfinished tickets are listed in the response — ask the
+user what to do with them. Afterwards, offer to update the project state
+(`neon -p X project update --state "..."`) and to generate the patch notes.

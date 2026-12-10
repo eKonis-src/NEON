@@ -1,0 +1,282 @@
+"""NEON test suite — stdlib unittest only:  python3 -m unittest discover -s tests -v"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from neon import backup, cli, db  # noqa: E402
+from neon.config import Config  # noqa: E402
+from neon.server import make_server  # noqa: E402
+from neon.store import Conflict, Invalid, NotFound, Store  # noqa: E402
+
+
+class StoreCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.tmp.name, "neon.db")
+        self.store = Store(self.db_path)
+        self.store.create_project({"slug": "app", "key_prefix": "APP", "version": "1.2.3", "brief": "b"})
+
+    def tearDown(self):
+        self.store.close()
+        self.tmp.cleanup()
+
+    def ticket(self, **kw):
+        payload = {"title": "Something broke", "type": "bug", "urgency": "P2", **kw}
+        return self.store.create_ticket("app", payload, actor="test")
+
+
+class TestSchema(StoreCase):
+    def test_migrations_are_idempotent(self):
+        conn = db.connect(self.db_path)
+        self.assertEqual(db.migrate(conn), db.SCHEMA_VERSION)
+        self.assertEqual(db.migrate(conn), db.SCHEMA_VERSION)
+        conn.close()
+
+    def test_refuses_newer_schema(self):
+        conn = db.connect(self.db_path)
+        conn.execute(f"PRAGMA user_version={db.SCHEMA_VERSION + 1}")
+        with self.assertRaises(RuntimeError):
+            db.migrate(conn)
+        conn.close()
+
+
+class TestProjects(StoreCase):
+    def test_duplicate_slug_conflicts(self):
+        with self.assertRaises(Conflict):
+            self.store.create_project({"slug": "app", "key_prefix": "OTHER"})
+
+    def test_validation(self):
+        for bad in ({"slug": "Bad Slug"}, {"slug": "ok", "version": "1.2"}, {"slug": "ok2", "key_prefix": "x"}):
+            with self.assertRaises(Invalid):
+                self.store.create_project(bad)
+
+    def test_update_records_events(self):
+        self.store.update_project("app", {"state": "beta, freeze", "version": "1.3.0"}, actor="me")
+        p = self.store.get_project("app")
+        self.assertEqual((p["state"], p["version"]), ("beta, freeze", "1.3.0"))
+        kinds = [(e["kind"], e["field"]) for e in self.store.events("app")]
+        self.assertIn(("project_updated", "version"), kinds)
+        self.assertIn(("project_updated", "state"), kinds)
+
+
+class TestTickets(StoreCase):
+    def test_create_assigns_sequential_keys(self):
+        self.assertEqual(self.ticket()["key"], "APP-1")
+        self.assertEqual(self.ticket()["key"], "APP-2")
+
+    def test_concurrent_creates_get_unique_keys(self):
+        keys, errors = [], []
+
+        def worker():
+            s = Store(self.db_path)
+            try:
+                for _ in range(10):
+                    keys.append(s.create_ticket("app", {"title": "t", "type": "bug", "urgency": "P3"})["key"])
+            except Exception as e:  # pragma: no cover
+                errors.append(e)
+            finally:
+                s.close()
+
+        threads = [threading.Thread(target=worker) for _ in range(8)]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+        self.assertEqual(errors, [])
+        self.assertEqual(len(set(keys)), 80)
+        self.assertEqual(sorted(int(k.split("-")[1]) for k in keys), list(range(1, 81)))
+
+    def test_validation(self):
+        for bad in ({"type": "nope"}, {"urgency": "P9"}, {"title": ""}, {"target_release": "soon"},
+                    {"confidence": 2}, {"tags": 5}):
+            with self.assertRaises(Invalid, msg=bad):
+                self.ticket(**bad)
+
+    def test_status_lifecycle_sets_closed_at(self):
+        t = self.ticket()
+        t = self.store.update_ticket(t["key"], {"status": "done", "comment": "fixed"}, actor="dev")
+        self.assertIsNotNone(t["closed_at"])
+        self.assertEqual(t["comments"][0]["body"], "fixed")
+        t = self.store.update_ticket(t["key"], {"status": "open"})
+        self.assertIsNone(t["closed_at"])
+        fields = [e["field"] for e in self.store.events(key=t["key"]) if e["kind"] == "ticket_updated"]
+        self.assertEqual(fields, ["status", "status"])
+
+    def test_tags_and_filters(self):
+        self.ticket(title="Safari login crash", tags=["Safari", "auth"], urgency="P1", target_release="1.2.4")
+        self.ticket(title="Dark mode", type="feature", urgency="P3", target_release="backlog")
+        self.ticket(title="Old thing", status="done")
+        ls = lambda **f: [t["title"] for t in self.store.list_tickets("app", f)]  # noqa: E731
+        self.assertEqual(ls(tag="safari"), ["Safari login crash"])
+        self.assertEqual(ls(q="login"), ["Safari login crash"])
+        self.assertEqual(ls(q="APP-2"), ["Dark mode"])
+        self.assertEqual(ls(status="active", urgency="P1,P3"), ["Safari login crash", "Dark mode"])
+        self.assertEqual(ls(status="closed"), ["Old thing"])
+        self.assertEqual(ls(release="none", status="active"), ["Dark mode"])
+        self.assertEqual(ls(q="100%"), [])  # LIKE wildcards are escaped
+
+    def test_not_found(self):
+        with self.assertRaises(NotFound):
+            self.store.get_ticket("APP-999")
+        with self.assertRaises(NotFound):
+            self.store.list_tickets("nope", {})
+
+
+class TestReleases(StoreCase):
+    def test_suggestions(self):
+        s = lambda u, t: self.store.suggest_release("app", u, t)  # noqa: E731
+        self.assertEqual((s("P0", "feature")["suggested_release"], s("P0", "feature")["kind"]), ("1.2.4", "hotfix"))
+        self.assertEqual(s("P1", "bug")["suggested_release"], "1.2.4")
+        self.assertEqual(s("P1", "feature")["suggested_release"], "1.3.0")
+        self.assertEqual(s("P2", "bug")["suggested_release"], "1.3.0")
+        self.assertEqual(s("P3", "bug")["suggested_release"], "backlog")
+
+    def test_suggestion_prefers_planned_release(self):
+        self.store.create_release("app", {"version": "1.4.0", "status": "planned"})
+        r = self.store.suggest_release("app", "P2", "feature")
+        self.assertEqual((r["suggested_release"], r["release_exists"]), ("1.4.0", True))
+
+    def test_ship_bumps_version_and_carries_over(self):
+        done = self.ticket(target_release="1.2.4")
+        self.store.update_ticket(done["key"], {"status": "done"})
+        left = self.ticket(target_release="1.2.4", title="unfinished")
+        out = self.store.ship_release("app", "1.2.4", {"carry_over_to": "1.2.5"}, actor="rm")
+        self.assertEqual(out["project_version"], "1.2.4")
+        self.assertEqual(out["unfinished"], [left["key"]])
+        self.assertEqual(self.store.get_ticket(left["key"])["target_release"], "1.2.5")
+        with self.assertRaises(Conflict):
+            self.store.ship_release("app", "1.2.4", {})
+
+    def test_ship_older_version_does_not_downgrade(self):
+        self.store.ship_release("app", "1.0.9", {})
+        self.assertEqual(self.store.get_project("app")["version"], "1.2.3")
+
+    def test_patchnotes(self):
+        for title, type_ in (("Fix crash", "bug"), ("Add export", "feature"), ("Bump deps", "chore")):
+            t = self.ticket(title=title, type=type_, target_release="1.3.0")
+            self.store.update_ticket(t["key"], {"status": "done"})
+        self.ticket(title="Not done", target_release="1.3.0")
+        md = self.store.patchnotes("app", version="1.3.0")
+        self.assertIn("## New features\n- Add export (APP-2)", md)
+        self.assertIn("## Bug fixes\n- Fix crash (APP-1)", md)
+        self.assertNotIn("Bump deps", md)
+        self.assertNotIn("Not done", md)
+        data = self.store.patchnotes("app", version="1.3.0", include_chores=True, fmt="json")
+        self.assertEqual(data["ticket_count"], 3)
+        self.assertIn("Maintenance", [s["heading"] for s in data["sections"]])
+
+    def test_summary(self):
+        self.ticket(urgency="P0", target_release="1.2.4")
+        self.ticket(urgency="P3")
+        s = self.store.summary("app")
+        self.assertEqual(s["active_total"], 2)
+        self.assertEqual(s["active_by_urgency"]["P0"], 1)
+        self.assertEqual(len(s["urgent_tickets"]), 1)
+        self.assertEqual(list(s["active_by_release"]), ["1.2.4", "unscheduled"])
+
+
+class TestBackup(StoreCase):
+    def test_backup_verify_restore_roundtrip(self):
+        self.ticket(title="keep me")
+        bdir = os.path.join(self.tmp.name, "bk")
+        info = backup.run_backup(self.db_path, bdir)
+        self.assertTrue(os.path.exists(info["file"]))
+        self.assertEqual(backup.last_backup(bdir)["file"], info["file"])
+        self.assertTrue(backup.verify(info["file"])["ok"])
+        self.ticket(title="lost after restore")
+        self.store.close()
+        out = backup.restore(info["file"], self.db_path)
+        self.assertTrue(os.path.exists(out["previous_db_saved_as"]))
+        restored = Store(self.db_path)
+        titles = [t["title"] for t in restored.list_tickets("app", {})]
+        restored.close()
+        self.assertEqual(titles, ["keep me"])
+
+    def test_retention(self):
+        bdir = os.path.join(self.tmp.name, "bk")
+        os.makedirs(bdir)
+        names = [f"neon-202612{d:02d}T{h:02d}0000000000Z.db.gz" for d in range(1, 11) for h in (0, 6, 12, 18)]
+        for n in names:
+            open(os.path.join(bdir, n), "w").close()
+        removed = backup.prune(bdir, keep=4, keep_days=5)
+        left = backup.list_backups(bdir)
+        self.assertEqual(len(left), 4 + 4)  # 4 newest (one day) + newest of 4 more days
+        self.assertEqual(len(removed), 40 - 8)
+
+
+class TestHTTP(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.cfg = Config(host="127.0.0.1", port=0, db_path=os.path.join(cls.tmp.name, "neon.db"),
+                         token="t0ken", backup_dir=os.path.join(cls.tmp.name, "bk"),
+                         backup_max_age_hours=13, min_free_mb=1, max_body_bytes=4096)
+        cls.httpd = make_server(cls.cfg)
+        cls.url = f"http://127.0.0.1:{cls.httpd.server_address[1]}"
+        threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+        cls.tmp.cleanup()
+
+    def call(self, method, path, body=None, token="t0ken"):
+        req = urllib.request.Request(self.url + path, method=method,
+                                     data=json.dumps(body).encode() if body is not None else None)
+        req.add_header("Content-Type", "application/json")
+        req.add_header("X-Neon-Actor", "tester")
+        if token:
+            req.add_header("Authorization", f"Bearer {token}")
+        try:
+            with urllib.request.urlopen(req) as r:
+                raw = r.read().decode()
+                return r.status, json.loads(raw) if "json" in r.headers["Content-Type"] else raw
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    def test_ops_endpoints_need_no_auth(self):
+        self.assertEqual(self.call("GET", "/healthz", token=None)[0], 200)
+        status, body = self.call("GET", "/readyz", token=None)
+        self.assertEqual(status, 200)
+        self.assertEqual(body["status"], "degraded")  # no backup yet
+        self.assertEqual(body["checks"]["database"]["status"], "ok")
+
+    def test_auth_required(self):
+        self.assertEqual(self.call("GET", "/api/v1/projects", token=None)[0], 401)
+        self.assertEqual(self.call("GET", "/api/v1/projects", token="wrong")[0], 401)
+
+    def test_full_flow_and_errors(self):
+        self.assertEqual(self.call("POST", "/api/v1/projects", {"slug": "web", "key_prefix": "WEB"})[0], 201)
+        status, t = self.call("POST", "/api/v1/projects/web/tickets",
+                              {"title": "x", "type": "bug", "urgency": "P1", "target_release": "0.0.1"})
+        self.assertEqual((status, t["key"]), (201, "WEB-1"))
+        self.assertEqual(self.call("POST", "/api/v1/tickets/WEB-1/comments", {"body": "hi"})[1]["comments"][0]
+                         ["actor"], "tester")
+        self.assertEqual(self.call("PATCH", "/api/v1/tickets/web-1", {"status": "done"})[1]["status"], "done")
+        status, md = self.call("GET", "/api/v1/projects/web/patchnotes?version=0.0.1")
+        self.assertIn("- x (WEB-1)", md)
+        self.assertEqual(self.call("GET", "/api/v1/projects/nope")[0], 404)
+        self.assertEqual(self.call("POST", "/api/v1/projects/web/tickets", {"title": "x"})[0], 400)
+        self.assertEqual(self.call("DELETE", "/api/v1/projects/web")[0], 405)
+        self.assertEqual(self.call("POST", "/api/v1/projects", {"slug": "y" * 10, "brief": "z" * 5000})[0], 400)
+
+
+class TestCLI(unittest.TestCase):
+    def test_parse_since(self):
+        self.assertTrue(cli.parse_since("24h").endswith("Z"))
+        self.assertEqual(cli.parse_since("2026-01-31"), "2026-01-31T00:00:00.000Z")
+        self.assertIsNone(cli.parse_since(None))
+        with self.assertRaises(SystemExit):
+            cli.parse_since("yesterday-ish")
+
+
+if __name__ == "__main__":
+    unittest.main()

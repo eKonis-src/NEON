@@ -1,0 +1,18 @@
+[Unit]
+Description=NEON database backup
+After=neon.service
+
+[Service]
+Type=oneshot
+User=neon
+Group=neon
+EnvironmentFile=/etc/neon/neon.env
+Environment=PYTHONPATH=/opt/neon
+ExecStart=/usr/bin/python3 -m neon.backup run
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+ReadWritePaths=/var/lib/neon /var/backups/neon

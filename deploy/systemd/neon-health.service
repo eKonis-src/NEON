@@ -1,0 +1,10 @@
+[Unit]
+Description=NEON liveness/readiness probe (restarts neon on failure)
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/neon/neon.env
+Environment=PYTHONPATH=/opt/neon
+# exit 0 ok, 1 degraded (logged, no restart), 2 failing (service restarted, unit fails)
+ExecStart=/usr/bin/python3 -m neon.health --restart-unit neon.service
+SuccessExitStatus=1

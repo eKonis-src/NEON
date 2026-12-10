@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# NEON CLI wrapper: resolves the install dir (symlink-safe) and runs the stdlib client.
+set -euo pipefail
+SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+ROOT="$(cd "$(dirname "$SELF")/.." && pwd)"
+PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m neon.cli "$@"

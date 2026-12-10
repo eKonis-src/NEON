@@ -1,0 +1,699 @@
+"""Business logic for projects, releases, tickets and the audit log.
+
+Everything returns plain dicts so the HTTP layer can serialise them directly.
+"""
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+import threading
+from contextlib import contextmanager
+from typing import Any, Iterator
+
+from . import db
+
+TYPES = ("bug", "feature", "improvement", "performance", "security", "docs", "chore", "question")
+URGENCIES = ("P0", "P1", "P2", "P3")
+STATUSES = ("open", "in_progress", "blocked", "in_review", "done", "wontfix", "duplicate")
+ACTIVE_STATUSES = ("open", "in_progress", "blocked", "in_review")
+CLOSED_STATUSES = ("done", "wontfix", "duplicate")
+RELEASE_STATUSES = ("planned", "in_progress", "released", "cancelled")
+
+URGENCY_LABELS = {
+    "P0": "critical — outage, data loss, security hole; hotfix now",
+    "P1": "high — major feature broken or blocking users; next patch",
+    "P2": "medium — notable but has a workaround; next minor",
+    "P3": "low — nice to have, polish; backlog",
+}
+
+SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
+PREFIX_RE = re.compile(r"^[A-Z][A-Z0-9]{1,9}$")
+SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:[-+][0-9A-Za-z.-]+)?$")
+KEY_RE = re.compile(r"^[A-Z][A-Z0-9]{1,9}-\d+$")
+BACKLOG = "backlog"
+
+PATCHNOTE_SECTIONS = [
+    ("security", "Security"),
+    ("feature", "New features"),
+    ("improvement", "Improvements"),
+    ("performance", "Performance"),
+    ("bug", "Bug fixes"),
+    ("docs", "Documentation"),
+    ("chore", "Maintenance"),
+    ("question", "Other"),
+]
+
+
+class NeonError(Exception):
+    status = 400
+
+
+class Invalid(NeonError):
+    status = 400
+
+
+class NotFound(NeonError):
+    status = 404
+
+
+class Conflict(NeonError):
+    status = 409
+
+
+def parse_semver(v: str) -> tuple[int, int, int]:
+    m = SEMVER_RE.match(v or "")
+    if not m:
+        raise Invalid(f"not a semantic version (X.Y.Z): {v!r}")
+    return int(m.group(1)), int(m.group(2)), int(m.group(3))
+
+
+def _semver_key(v: str) -> tuple:
+    try:
+        return parse_semver(v) + (0 if "-" not in v else -1,)
+    except Invalid:
+        return (10**9, 0, 0, 0)  # 'backlog' and non-semver sort last
+
+
+def _text(payload: dict, field: str, *, required=False, max_len=20000, allow_none=True):
+    if field not in payload or payload[field] is None:
+        if required:
+            raise Invalid(f"'{field}' is required")
+        return None
+    value = payload[field]
+    if not isinstance(value, str):
+        raise Invalid(f"'{field}' must be a string")
+    value = value.strip()
+    if required and not value:
+        raise Invalid(f"'{field}' must not be empty")
+    if len(value) > max_len:
+        raise Invalid(f"'{field}' is longer than {max_len} characters")
+    return value if (value or not allow_none) else None
+
+
+def _choice(payload: dict, field: str, choices, *, required=False):
+    value = payload.get(field)
+    if value is None:
+        if required:
+            raise Invalid(f"'{field}' is required (one of: {', '.join(choices)})")
+        return None
+    if value not in choices:
+        raise Invalid(f"'{field}' must be one of: {', '.join(choices)} (got {value!r})")
+    return value
+
+
+def _release_ref(payload: dict, field: str = "target_release"):
+    value = _text(payload, field, max_len=64)
+    if value is None or value == BACKLOG:
+        return value
+    parse_semver(value)
+    return value
+
+
+def _tags(payload: dict):
+    if payload.get("tags") is None:
+        return None
+    tags = payload["tags"]
+    if isinstance(tags, str):
+        tags = [t for t in (s.strip() for s in tags.split(",")) if t]
+    if not isinstance(tags, list) or not all(isinstance(t, str) for t in tags):
+        raise Invalid("'tags' must be a list of strings")
+    return sorted({t.strip().lower() for t in tags if t.strip()})[:30]
+
+
+def _confidence(payload: dict):
+    if payload.get("confidence") is None:
+        return None
+    try:
+        c = float(payload["confidence"])
+    except (TypeError, ValueError):
+        raise Invalid("'confidence' must be a number between 0 and 1") from None
+    if not 0 <= c <= 1:
+        raise Invalid("'confidence' must be between 0 and 1")
+    return c
+
+
+def _row(row: sqlite3.Row | None) -> dict | None:
+    if row is None:
+        return None
+    d = dict(row)
+    if "tags" in d and isinstance(d["tags"], str):
+        d["tags"] = json.loads(d["tags"])
+    d.pop("ticket_seq", None)
+    return d
+
+
+class Store:
+    def __init__(self, path: str):
+        self.path = path
+        self._local = threading.local()
+        conn = db.connect(path)
+        try:
+            db.migrate(conn)
+        finally:
+            conn.close()
+
+    # ------------------------------------------------------------------ plumbing
+    def _conn(self) -> sqlite3.Connection:
+        conn = getattr(self._local, "conn", None)
+        if conn is None:
+            conn = db.connect(self.path)
+            self._local.conn = conn
+        return conn
+
+    @contextmanager
+    def tx(self) -> Iterator[sqlite3.Connection]:
+        """Write transaction. BEGIN IMMEDIATE serialises writers up front."""
+        conn = self._conn()
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield conn
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+        else:
+            conn.execute("COMMIT")
+
+    def read(self) -> sqlite3.Connection:
+        return self._conn()
+
+    def close(self):
+        conn = getattr(self._local, "conn", None)
+        if conn is not None:
+            conn.close()
+            self._local.conn = None
+
+    @staticmethod
+    def _event(conn, project_id, kind, actor, ticket_id=None, field=None, old=None, new=None, body=None):
+        conn.execute(
+            "INSERT INTO events(project_id, ticket_id, ts, actor, kind, field, old_value, new_value, body)"
+            " VALUES (?,?,?,?,?,?,?,?,?)",
+            (project_id, ticket_id, db.now(), actor, kind, field,
+             None if old is None else str(old), None if new is None else str(new), body),
+        )
+
+    def _project_row(self, conn, slug: str) -> sqlite3.Row:
+        row = conn.execute("SELECT * FROM projects WHERE slug=?", (slug,)).fetchone()
+        if row is None:
+            raise NotFound(f"project '{slug}' not found")
+        return row
+
+    def _ticket_row(self, conn, key: str) -> sqlite3.Row:
+        row = conn.execute("SELECT * FROM tickets WHERE key=?", (key.upper(),)).fetchone()
+        if row is None:
+            raise NotFound(f"ticket '{key}' not found")
+        return row
+
+    # ------------------------------------------------------------------ projects
+    def create_project(self, payload: dict, actor: str | None = None) -> dict:
+        slug = _text(payload, "slug", required=True, max_len=40)
+        if not SLUG_RE.match(slug):
+            raise Invalid("'slug' must be lowercase letters, digits and dashes")
+        name = _text(payload, "name", max_len=200) or slug
+        prefix = (_text(payload, "key_prefix", max_len=10) or re.sub(r"[^A-Z0-9]", "", slug.upper())[:6])
+        if not PREFIX_RE.match(prefix):
+            raise Invalid("'key_prefix' must be 2-10 uppercase letters/digits starting with a letter")
+        version = _text(payload, "version", max_len=64) or "0.0.0"
+        parse_semver(version)
+        ts = db.now()
+        with self.tx() as conn:
+            try:
+                cur = conn.execute(
+                    "INSERT INTO projects(slug,name,key_prefix,brief,state,version,repo_url,created_at,updated_at)"
+                    " VALUES (?,?,?,?,?,?,?,?,?)",
+                    (slug, name, prefix, _text(payload, "brief", max_len=50000) or "",
+                     _text(payload, "state", max_len=50000) or "", version,
+                     _text(payload, "repo_url", max_len=500), ts, ts),
+                )
+            except sqlite3.IntegrityError:
+                raise Conflict(f"project slug '{slug}' or key prefix '{prefix}' already exists") from None
+            self._event(conn, cur.lastrowid, "project_created", actor, body=name)
+        return self.get_project(slug)
+
+    def list_projects(self) -> list[dict]:
+        rows = self.read().execute("SELECT * FROM projects ORDER BY slug").fetchall()
+        return [_row(r) for r in rows]
+
+    def get_project(self, slug: str) -> dict:
+        return _row(self._project_row(self.read(), slug))
+
+    def update_project(self, slug: str, payload: dict, actor: str | None = None) -> dict:
+        fields = {}
+        for f, max_len in (("name", 200), ("brief", 50000), ("state", 50000), ("repo_url", 500)):
+            if f in payload:
+                fields[f] = _text(payload, f, max_len=max_len, allow_none=False) or ""
+        if "version" in payload:
+            fields["version"] = _text(payload, "version", required=True, max_len=64)
+            parse_semver(fields["version"])
+        if not fields:
+            raise Invalid("nothing to update (name, brief, state, version, repo_url)")
+        with self.tx() as conn:
+            row = self._project_row(conn, slug)
+            changed = {k: v for k, v in fields.items() if row[k] != v}
+            if changed:
+                sets = ", ".join(f"{k}=?" for k in changed)
+                conn.execute(f"UPDATE projects SET {sets}, updated_at=? WHERE id=?",
+                             (*changed.values(), db.now(), row["id"]))
+                for k, v in changed.items():
+                    long = k in ("brief", "state")
+                    self._event(conn, row["id"], "project_updated", actor, field=k,
+                                old=None if long else row[k], new=None if long else v,
+                                body=v if long else None)
+        return self.get_project(slug)
+
+    # ------------------------------------------------------------------ releases
+    def list_releases(self, slug: str, status: str | None = None) -> list[dict]:
+        conn = self.read()
+        project = self._project_row(conn, slug)
+        q, args = "SELECT * FROM releases WHERE project_id=?", [project["id"]]
+        if status:
+            statuses = [s for s in status.split(",") if s]
+            for s in statuses:
+                _choice({"status": s}, "status", RELEASE_STATUSES)
+            q += f" AND status IN ({','.join('?' * len(statuses))})"
+            args += statuses
+        releases = [_row(r) for r in conn.execute(q, args).fetchall()]
+        counts = {
+            r["target_release"]: (r["total"], r["done"])
+            for r in conn.execute(
+                "SELECT target_release, COUNT(*) total, SUM(status='done') done FROM tickets"
+                " WHERE project_id=? AND target_release IS NOT NULL GROUP BY target_release",
+                (project["id"],),
+            )
+        }
+        for rel in releases:
+            total, done = counts.get(rel["version"], (0, 0))
+            rel["tickets_total"], rel["tickets_done"] = total, done or 0
+        releases.sort(key=lambda r: _semver_key(r["version"]))
+        return releases
+
+    def _get_release(self, conn, project_id: int, version: str):
+        return conn.execute("SELECT * FROM releases WHERE project_id=? AND version=?",
+                            (project_id, version)).fetchone()
+
+    def create_release(self, slug: str, payload: dict, actor: str | None = None) -> dict:
+        version = _text(payload, "version", required=True, max_len=64)
+        parse_semver(version)
+        status = _choice(payload, "status", RELEASE_STATUSES) or "planned"
+        ts = db.now()
+        with self.tx() as conn:
+            project = self._project_row(conn, slug)
+            try:
+                conn.execute(
+                    "INSERT INTO releases(project_id,version,status,title,notes,target_date,released_at,"
+                    "created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                    (project["id"], version, status, _text(payload, "title", max_len=200),
+                     _text(payload, "notes", max_len=50000) or "", _text(payload, "target_date", max_len=40),
+                     ts if status == "released" else None, ts, ts),
+                )
+            except sqlite3.IntegrityError:
+                raise Conflict(f"release {version} already exists") from None
+            self._event(conn, project["id"], "release_created", actor, field="version", new=version)
+            return _row(self._get_release(conn, project["id"], version))
+
+    def update_release(self, slug: str, version: str, payload: dict, actor: str | None = None) -> dict:
+        with self.tx() as conn:
+            project = self._project_row(conn, slug)
+            rel = self._get_release(conn, project["id"], version)
+            if rel is None:
+                raise NotFound(f"release {version} not found")
+            fields = {}
+            if "status" in payload:
+                fields["status"] = _choice(payload, "status", RELEASE_STATUSES, required=True)
+                if fields["status"] == "released" and not rel["released_at"]:
+                    fields["released_at"] = db.now()
+            for f, max_len in (("title", 200), ("notes", 50000), ("target_date", 40)):
+                if f in payload:
+                    fields[f] = _text(payload, f, max_len=max_len)
+            if not fields:
+                raise Invalid("nothing to update (status, title, notes, target_date)")
+            sets = ", ".join(f"{k}=?" for k in fields)
+            conn.execute(f"UPDATE releases SET {sets}, updated_at=? WHERE id=?",
+                         (*fields.values(), db.now(), rel["id"]))
+            for k, v in fields.items():
+                if rel[k] != v and k != "released_at":
+                    self._event(conn, project["id"], "release_updated", actor, field=f"{version}.{k}",
+                                old=rel[k] if k != "notes" else None, new=v if k != "notes" else None)
+            return _row(self._get_release(conn, project["id"], version))
+
+    def ship_release(self, slug: str, version: str, payload: dict, actor: str | None = None) -> dict:
+        """Mark a release as shipped, bump the project version, optionally carry over unfinished work."""
+        parse_semver(version)
+        carry = _release_ref(payload, "carry_over_to")
+        ts = db.now()
+        with self.tx() as conn:
+            project = self._project_row(conn, slug)
+            rel = self._get_release(conn, project["id"], version)
+            if rel is None:
+                conn.execute(
+                    "INSERT INTO releases(project_id,version,status,title,notes,released_at,created_at,updated_at)"
+                    " VALUES (?,?,'released',?,?,?,?,?)",
+                    (project["id"], version, _text(payload, "title", max_len=200),
+                     _text(payload, "notes", max_len=50000) or "", ts, ts, ts),
+                )
+            elif rel["status"] == "released":
+                raise Conflict(f"release {version} was already shipped at {rel['released_at']}")
+            else:
+                conn.execute("UPDATE releases SET status='released', released_at=?, updated_at=? WHERE id=?",
+                             (ts, ts, rel["id"]))
+            self._event(conn, project["id"], "release_shipped", actor, field="version", new=version)
+            if _semver_key(version) > _semver_key(project["version"]):
+                conn.execute("UPDATE projects SET version=?, updated_at=? WHERE id=?", (version, ts, project["id"]))
+                self._event(conn, project["id"], "project_updated", actor, field="version",
+                            old=project["version"], new=version)
+            unfinished = conn.execute(
+                f"SELECT id, key FROM tickets WHERE project_id=? AND target_release=?"
+                f" AND status IN ({','.join('?' * len(ACTIVE_STATUSES))})",
+                (project["id"], version, *ACTIVE_STATUSES),
+            ).fetchall()
+            if carry:
+                for t in unfinished:
+                    conn.execute("UPDATE tickets SET target_release=?, updated_at=? WHERE id=?", (carry, ts, t["id"]))
+                    self._event(conn, project["id"], "ticket_updated", actor, ticket_id=t["id"],
+                                field="target_release", old=version, new=carry, body="carried over at release")
+            release = _row(self._get_release(conn, project["id"], version))
+        return {"release": release, "project_version": self.get_project(slug)["version"],
+                "unfinished": [t["key"] for t in unfinished], "carried_over_to": carry if unfinished else None}
+
+    def suggest_release(self, slug: str, urgency: str, type_: str) -> dict:
+        """Deterministic semver-based release suggestion. Agents may override it with a rationale."""
+        _choice({"urgency": urgency}, "urgency", URGENCIES, required=True)
+        _choice({"type": type_}, "type", TYPES, required=True)
+        project = self.get_project(slug)
+        major, minor, patch = parse_semver(project["version"])
+        next_patch, next_minor = f"{major}.{minor}.{patch + 1}", f"{major}.{minor + 1}.0"
+        if urgency == "P0":
+            kind, version, why = "hotfix", next_patch, "P0 is critical: ship as an immediate hotfix release."
+        elif urgency == "P1" and type_ in ("bug", "security", "performance", "docs", "chore"):
+            kind, version, why = "patch", next_patch, "P1 fix with no new surface area: next patch release."
+        elif urgency in ("P1", "P2"):
+            kind, version, why = "minor", next_minor, (
+                "Adds or changes behaviour (semver minor)." if type_ in ("feature", "improvement")
+                else "P2: has a workaround, bundle with the next minor release.")
+        else:
+            kind, version, why = "backlog", BACKLOG, "P3: low urgency, keep in the backlog until planned."
+        open_releases = self.list_releases(slug, status="planned,in_progress")
+        existing = next((r for r in open_releases if r["version"] == version), None)
+        if existing is None and kind in ("minor", "patch"):
+            # Prefer an already planned release of the same kind, if one is ahead of the current version.
+            for r in open_releases:
+                try:
+                    rm, rn, rp = parse_semver(r["version"])
+                except Invalid:
+                    continue
+                same_kind = (kind == "patch" and (rm, rn) == (major, minor) and rp > patch) or \
+                            (kind == "minor" and rm == major and rn > minor and rp == 0)
+                if same_kind:
+                    existing, version = r, r["version"]
+                    break
+        return {
+            "project": slug, "current_version": project["version"], "urgency": urgency, "type": type_,
+            "suggested_release": version, "kind": kind, "reasoning": why,
+            "release_exists": existing is not None,
+            "release_status": existing["status"] if existing else None,
+            "planned_releases": [r["version"] for r in open_releases],
+        }
+
+    # ------------------------------------------------------------------ tickets
+    def create_ticket(self, slug: str, payload: dict, actor: str | None = None) -> dict:
+        title = _text(payload, "title", required=True, max_len=200)
+        values = {
+            "title": title,
+            "description": _text(payload, "description", max_len=50000) or "",
+            "raw_feedback": _text(payload, "raw_feedback", max_len=50000),
+            "type": _choice(payload, "type", TYPES, required=True),
+            "urgency": _choice(payload, "urgency", URGENCIES, required=True),
+            "status": _choice(payload, "status", STATUSES) or "open",
+            "target_release": _release_ref(payload),
+            "component": _text(payload, "component", max_len=100),
+            "tags": json.dumps(_tags(payload) or []),
+            "reporter": _text(payload, "reporter", max_len=200),
+            "assignee": _text(payload, "assignee", max_len=200),
+            "source": _text(payload, "source", max_len=200),
+            "ai_rationale": _text(payload, "ai_rationale", max_len=10000),
+            "confidence": _confidence(payload),
+            "duplicate_of": _text(payload, "duplicate_of", max_len=30),
+        }
+        ts = db.now()
+        with self.tx() as conn:
+            project = self._project_row(conn, slug)
+            seq = project["ticket_seq"] + 1
+            conn.execute("UPDATE projects SET ticket_seq=? WHERE id=?", (seq, project["id"]))
+            key = f"{project['key_prefix']}-{seq}"
+            closed_at = ts if values["status"] in CLOSED_STATUSES else None
+            cols = ", ".join(values)
+            cur = conn.execute(
+                f"INSERT INTO tickets(project_id, key, {cols}, created_at, updated_at, closed_at)"
+                f" VALUES (?,?,{','.join('?' * len(values))},?,?,?)",
+                (project["id"], key, *values.values(), ts, ts, closed_at),
+            )
+            self._event(conn, project["id"], "ticket_created", actor, ticket_id=cur.lastrowid,
+                        body=f"{values['type']}/{values['urgency']}: {title}")
+        return self.get_ticket(key)
+
+    def get_ticket(self, key: str) -> dict:
+        conn = self.read()
+        row = conn.execute(
+            "SELECT t.*, p.slug AS project FROM tickets t JOIN projects p ON p.id=t.project_id WHERE t.key=?",
+            (key.upper(),),
+        ).fetchone()
+        if row is None:
+            raise NotFound(f"ticket '{key}' not found")
+        ticket = _row(row)
+        ticket["comments"] = [
+            dict(r) for r in conn.execute(
+                "SELECT ts, actor, body FROM events WHERE ticket_id=? AND kind='comment' ORDER BY id",
+                (row["id"],),
+            )
+        ]
+        return ticket
+
+    def update_ticket(self, key: str, payload: dict, actor: str | None = None) -> dict:
+        updates: dict[str, Any] = {}
+        simple = {"title": 200, "description": 50000, "component": 100, "assignee": 200,
+                  "reporter": 200, "source": 200, "ai_rationale": 10000, "duplicate_of": 30}
+        for f, max_len in simple.items():
+            if f in payload:
+                updates[f] = _text(payload, f, required=(f == "title"), max_len=max_len)
+        if "description" in updates and updates["description"] is None:
+            updates["description"] = ""
+        for f, choices in (("type", TYPES), ("urgency", URGENCIES), ("status", STATUSES)):
+            if f in payload:
+                updates[f] = _choice(payload, f, choices, required=True)
+        if "target_release" in payload:
+            updates["target_release"] = _release_ref(payload)
+        if "tags" in payload:
+            updates["tags"] = json.dumps(_tags(payload) or [])
+        if "confidence" in payload:
+            updates["confidence"] = _confidence(payload)
+        comment = _text(payload, "comment", max_len=20000)
+        if not updates and not comment:
+            raise Invalid("nothing to update")
+        ts = db.now()
+        with self.tx() as conn:
+            row = self._ticket_row(conn, key)
+            changed = {k: v for k, v in updates.items() if row[k] != v}
+            if "status" in changed:
+                if changed["status"] in CLOSED_STATUSES and row["status"] not in CLOSED_STATUSES:
+                    changed["closed_at"] = ts
+                elif changed["status"] not in CLOSED_STATUSES:
+                    changed["closed_at"] = None
+            if changed:
+                sets = ", ".join(f"{k}=?" for k in changed)
+                conn.execute(f"UPDATE tickets SET {sets}, updated_at=? WHERE id=?", (*changed.values(), ts, row["id"]))
+                for k, v in changed.items():
+                    if k == "closed_at":
+                        continue
+                    long = k in ("description", "ai_rationale")
+                    self._event(conn, row["project_id"], "ticket_updated", actor, ticket_id=row["id"], field=k,
+                                old=None if long else row[k], new=None if long else v)
+            if comment:
+                conn.execute("UPDATE tickets SET updated_at=? WHERE id=?", (ts, row["id"]))
+                self._event(conn, row["project_id"], "comment", actor, ticket_id=row["id"], body=comment)
+        return self.get_ticket(key)
+
+    def add_comment(self, key: str, body: str, actor: str | None = None) -> dict:
+        if not isinstance(body, str) or not body.strip():
+            raise Invalid("'body' is required")
+        return self.update_ticket(key, {"comment": body}, actor)
+
+    def list_tickets(self, slug: str, filters: dict) -> list[dict]:
+        conn = self.read()
+        project = self._project_row(conn, slug)
+        where, args = ["t.project_id=?"], [project["id"]]
+
+        def multi(field: str, column: str, choices=None):
+            raw = filters.get(field)
+            if not raw:
+                return
+            values = [v.strip() for v in str(raw).split(",") if v.strip()]
+            if field == "status" and "active" in values:
+                values = [v for v in values if v != "active"] + list(ACTIVE_STATUSES)
+            if field == "status" and "closed" in values:
+                values = [v for v in values if v != "closed"] + list(CLOSED_STATUSES)
+            for v in values:
+                if choices:
+                    _choice({field: v}, field, choices)
+            where.append(f"{column} IN ({','.join('?' * len(values))})")
+            args.extend(values)
+
+        multi("status", "t.status", STATUSES)
+        multi("urgency", "t.urgency", URGENCIES)
+        multi("type", "t.type", TYPES)
+        multi("component", "t.component")
+        multi("assignee", "t.assignee")
+        if filters.get("release"):
+            rel = filters["release"]
+            if rel in ("none", "unscheduled"):
+                where.append("(t.target_release IS NULL OR t.target_release='backlog')")
+            else:
+                where.append("t.target_release=?")
+                args.append(rel)
+        if filters.get("tag"):
+            where.append("EXISTS (SELECT 1 FROM json_each(t.tags) WHERE json_each.value=?)")
+            args.append(str(filters["tag"]).lower())
+        if filters.get("updated_since"):
+            where.append("t.updated_at>=?")
+            args.append(filters["updated_since"])
+        if filters.get("q"):
+            for word in str(filters["q"]).split()[:10]:
+                where.append("(t.title LIKE ? ESCAPE '\\' OR t.description LIKE ? ESCAPE '\\'"
+                             " OR t.raw_feedback LIKE ? ESCAPE '\\' OR t.key=?)")
+                like = "%" + word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+                args += [like, like, like, word.upper()]
+        order = {"updated": "t.updated_at DESC", "created": "t.created_at DESC",
+                 "urgency": "t.urgency ASC, t.updated_at DESC"}.get(filters.get("sort") or "urgency")
+        if order is None:
+            raise Invalid("'sort' must be one of: urgency, updated, created")
+        try:
+            limit = max(1, min(int(filters.get("limit") or 100), 1000))
+        except ValueError:
+            raise Invalid("'limit' must be an integer") from None
+        rows = conn.execute(
+            f"SELECT t.*, p.slug AS project FROM tickets t JOIN projects p ON p.id=t.project_id"
+            f" WHERE {' AND '.join(where)} ORDER BY {order} LIMIT ?",
+            (*args, limit),
+        ).fetchall()
+        return [_row(r) for r in rows]
+
+    def events(self, slug: str | None = None, *, key: str | None = None,
+               since: str | None = None, limit: int | str | None = 200) -> list[dict]:
+        conn = self.read()
+        where, args = [], []
+        if slug:
+            where.append("e.project_id=?")
+            args.append(self._project_row(conn, slug)["id"])
+        if key:
+            where.append("e.ticket_id=?")
+            args.append(self._ticket_row(conn, key)["id"])
+        if since:
+            where.append("e.ts>=?")
+            args.append(since)
+        try:
+            limit = max(1, min(int(limit or 200), 2000))
+        except ValueError:
+            raise Invalid("'limit' must be an integer") from None
+        rows = conn.execute(
+            "SELECT e.id, e.ts, e.actor, e.kind, e.field, e.old_value, e.new_value, e.body,"
+            " t.key AS ticket, t.title AS ticket_title FROM events e LEFT JOIN tickets t ON t.id=e.ticket_id"
+            f" {'WHERE ' + ' AND '.join(where) if where else ''} ORDER BY e.id DESC LIMIT ?",
+            (*args, limit),
+        ).fetchall()
+        return [dict(r) for r in rows][::-1]
+
+    # ------------------------------------------------------------------ reporting
+    def summary(self, slug: str) -> dict:
+        conn = self.read()
+        project = self._project_row(conn, slug)
+        pid = project["id"]
+        by_status = {s: 0 for s in STATUSES}
+        by_status.update({r[0]: r[1] for r in conn.execute(
+            "SELECT status, COUNT(*) FROM tickets WHERE project_id=? GROUP BY status", (pid,))})
+        active_in = f"status IN ({','.join('?' * len(ACTIVE_STATUSES))})"
+        by_urgency = {u: 0 for u in URGENCIES}
+        by_urgency.update({r[0]: r[1] for r in conn.execute(
+            f"SELECT urgency, COUNT(*) FROM tickets WHERE project_id=? AND {active_in} GROUP BY urgency",
+            (pid, *ACTIVE_STATUSES))})
+        by_release = {(r[0] or "unscheduled"): r[1] for r in conn.execute(
+            f"SELECT target_release, COUNT(*) FROM tickets WHERE project_id=? AND {active_in}"
+            " GROUP BY target_release", (pid, *ACTIVE_STATUSES))}
+        by_type = {r[0]: r[1] for r in conn.execute(
+            f"SELECT type, COUNT(*) FROM tickets WHERE project_id=? AND {active_in} GROUP BY type",
+            (pid, *ACTIVE_STATUSES))}
+        critical = [_row(r) for r in conn.execute(
+            f"SELECT key, title, type, urgency, status, target_release, assignee, updated_at FROM tickets"
+            f" WHERE project_id=? AND {active_in} AND urgency IN ('P0','P1')"
+            " ORDER BY urgency, updated_at DESC LIMIT 20",
+            (pid, *ACTIVE_STATUSES))]
+        return {
+            "project": _row(project),
+            "tickets_by_status": by_status,
+            "active_total": sum(by_status[s] for s in ACTIVE_STATUSES),
+            "active_by_urgency": by_urgency,
+            "active_by_type": by_type,
+            "active_by_release": dict(sorted(by_release.items(), key=lambda kv: _semver_key(kv[0]))),
+            "urgent_tickets": critical,
+            "open_releases": self.list_releases(slug, status="planned,in_progress"),
+            "urgency_scale": URGENCY_LABELS,
+        }
+
+    def patchnotes(self, slug: str, *, version: str | None = None, since: str | None = None,
+                   include_chores: bool = False, fmt: str = "md") -> dict | str:
+        conn = self.read()
+        project = self._project_row(conn, slug)
+        if not version and not since:
+            raise Invalid("give either 'version' or 'since'")
+        where, args = ["project_id=?", "status='done'"], [project["id"]]
+        release = None
+        if version:
+            parse_semver(version)
+            where.append("target_release=?")
+            args.append(version)
+            release = self._get_release(conn, project["id"], version)
+        if since:
+            where.append("closed_at>=?")
+            args.append(since)
+        tickets = [_row(r) for r in conn.execute(
+            f"SELECT key, title, description, type, urgency, component, tags, closed_at FROM tickets"
+            f" WHERE {' AND '.join(where)} ORDER BY urgency, closed_at", args)]
+        sections = []
+        for type_, heading in PATCHNOTE_SECTIONS:
+            if type_ == "chore" and not include_chores:
+                continue
+            items = [t for t in tickets if t["type"] == type_]
+            if items:
+                sections.append({"type": type_, "heading": heading, "items": items})
+        data = {
+            "project": project["name"], "version": version, "since": since,
+            "release": _row(release), "ticket_count": len(tickets), "sections": sections,
+        }
+        if fmt == "json":
+            return data
+        if fmt != "md":
+            raise Invalid("'format' must be md or json")
+        date = (release["released_at"] or release["target_date"] or "")[:10] if release else ""
+        title = f"# {project['name']} {version or 'changes since ' + since[:10]}"
+        lines = [title + (f" — {date}" if date else ""), ""]
+        if release and release["title"]:
+            lines += [f"_{release['title']}_", ""]
+        if release and release["notes"]:
+            lines += [release["notes"].strip(), ""]
+        if not sections:
+            lines.append("No user-facing changes recorded.")
+        for s in sections:
+            lines.append(f"## {s['heading']}")
+            for t in s["items"]:
+                comp = f"**{t['component']}:** " if t["component"] else ""
+                lines.append(f"- {comp}{t['title']} ({t['key']})")
+            lines.append("")
+        return "\n".join(lines).rstrip() + "\n"
+
+    def metrics(self) -> dict:
+        conn = self.read()
+        return {
+            "tickets": [dict(r) for r in conn.execute(
+                "SELECT p.slug project, t.status, t.urgency, COUNT(*) n FROM tickets t"
+                " JOIN projects p ON p.id=t.project_id GROUP BY 1,2,3")],
+            "projects": conn.execute("SELECT COUNT(*) FROM projects").fetchone()[0],
+            "events": conn.execute("SELECT COUNT(*) FROM events").fetchone()[0],
+        }

@@ -1,0 +1,55 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "17 5 * * *"   # nightly: catches breakage from new Python/SQLite runner images
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install ruff
+      - run: ruff check .
+      - run: python -m compileall -q neon tests
+      - name: shellcheck
+        run: shellcheck scripts/*.sh bin/neon
+      - name: skills have frontmatter
+        run: |
+          for f in skills/*/SKILL.md; do
+            head -1 "$f" | grep -qx -- '---' || { echo "$f: missing frontmatter"; exit 1; }
+            grep -q '^name: ' "$f" && grep -q '^description: ' "$f" || { echo "$f: name/description"; exit 1; }
+          done
+
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.10", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "${{ matrix.python }}" }
+      - name: unit + API tests
+        run: python -m unittest discover -s tests -v
+      - name: end-to-end smoke (server, CLI, backup, health probe)
+        run: ./scripts/smoke.sh
+
+  install:
+    # Full install on a real systemd host: service starts, timers run, health probe passes.
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo ./scripts/install.sh
+      - run: systemctl status neon --no-pager
+      - name: health probe unit
+        run: sudo systemctl start neon-health.service && systemctl status neon-health --no-pager || test $? -eq 3
+      - name: readiness is ok (backup taken by installer)
+        run: curl -fsS http://127.0.0.1:6366/readyz | tee /dev/stderr | grep -q '"status": "ok"'
+      - if: failure()
+        run: sudo journalctl -u 'neon*' -n 200 --no-pager
