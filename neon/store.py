@@ -340,10 +340,24 @@ class Store:
         """Mark a release as shipped, bump the project version, optionally carry over unfinished work."""
         parse_semver(version)
         carry = _release_ref(payload, "carry_over_to")
+        force = payload.get("force", False)
+        if not isinstance(force, bool):
+            raise Invalid("'force' must be a boolean")
         ts = db.now()
         with self.tx() as conn:
             project = self._project_row(conn, slug)
             rel = self._get_release(conn, project["id"], version)
+            unfinished = conn.execute(
+                f"SELECT id, key FROM tickets WHERE project_id=? AND target_release=?"
+                f" AND status IN ({','.join('?' * len(ACTIVE_STATUSES))}) ORDER BY id",
+                (project["id"], version, *ACTIVE_STATUSES),
+            ).fetchall()
+            if unfinished and not carry and not force and not (rel and rel["status"] == "released"):
+                keys = ", ".join(t["key"] for t in unfinished)
+                raise Conflict(f"release {version} has {len(unfinished)} unfinished ticket"
+                               f"{'s' if len(unfinished) != 1 else ''} ({keys}); pass carry_over_to"
+                               " (CLI: --carry-over-to X.Y.Z) to move them, or force=true (CLI: --force)"
+                               " to ship anyway")
             if rel is None:
                 conn.execute(
                     "INSERT INTO releases(project_id,version,status,title,notes,released_at,created_at,updated_at)"
@@ -361,11 +375,6 @@ class Store:
                 conn.execute("UPDATE projects SET version=?, updated_at=? WHERE id=?", (version, ts, project["id"]))
                 self._event(conn, project["id"], "project_updated", actor, field="version",
                             old=project["version"], new=version)
-            unfinished = conn.execute(
-                f"SELECT id, key FROM tickets WHERE project_id=? AND target_release=?"
-                f" AND status IN ({','.join('?' * len(ACTIVE_STATUSES))})",
-                (project["id"], version, *ACTIVE_STATUSES),
-            ).fetchall()
             if carry:
                 for t in unfinished:
                     conn.execute("UPDATE tickets SET target_release=?, updated_at=? WHERE id=?", (carry, ts, t["id"]))
