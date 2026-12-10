@@ -133,6 +133,27 @@ def _confidence(payload: dict):
     return c
 
 
+def ticket_warnings(ticket: dict) -> list[str]:
+    """Non-blocking hints about a ticket's state after a write (NEON-14)."""
+    if ticket.get("status") != "done":
+        return []
+    out = []
+    if not ticket.get("target_release"):
+        out.append("status is done but target_release is not set: "
+                   "this ticket won't appear in any versioned patch notes")
+    elif ticket["target_release"] == BACKLOG:
+        out.append("status is done but target_release is 'backlog': "
+                   "this ticket won't appear in any versioned patch notes")
+    if not ticket.get("fixed_in"):
+        out.append("status is done without fixed_in: record the commit SHA or PR URL that resolved it")
+    return out
+
+
+def _with_warnings(ticket: dict) -> dict:
+    ticket["warnings"] = ticket_warnings(ticket)
+    return ticket
+
+
 def _row(row: sqlite3.Row | None) -> dict | None:
     if row is None:
         return None
@@ -447,6 +468,8 @@ class Store:
             "ai_rationale": _text(payload, "ai_rationale", max_len=10000),
             "confidence": _confidence(payload),
             "duplicate_of": _text(payload, "duplicate_of", max_len=30),
+            "fixed_in": _text(payload, "fixed_in", max_len=500),
+            "resolution_note": _text(payload, "resolution_note", max_len=5000),
         }
         ts = db.now()
         with self.tx() as conn:
@@ -463,7 +486,7 @@ class Store:
             )
             self._event(conn, project["id"], "ticket_created", actor, ticket_id=cur.lastrowid,
                         body=f"{values['type']}/{values['urgency']}: {title}")
-        return self.get_ticket(key)
+        return _with_warnings(self.get_ticket(key))
 
     def get_ticket(self, key: str) -> dict:
         conn = self.read()
@@ -485,7 +508,8 @@ class Store:
     def update_ticket(self, key: str, payload: dict, actor: str | None = None) -> dict:
         updates: dict[str, Any] = {}
         simple = {"title": 200, "description": 50000, "component": 100, "assignee": 200,
-                  "reporter": 200, "source": 200, "ai_rationale": 10000, "duplicate_of": 30}
+                  "reporter": 200, "source": 200, "ai_rationale": 10000, "duplicate_of": 30,
+                  "fixed_in": 500, "resolution_note": 5000}
         for f, max_len in simple.items():
             if f in payload:
                 updates[f] = _text(payload, f, required=(f == "title"), max_len=max_len)
@@ -518,13 +542,13 @@ class Store:
                 for k, v in changed.items():
                     if k == "closed_at":
                         continue
-                    long = k in ("description", "ai_rationale")
+                    long = k in ("description", "ai_rationale", "resolution_note")
                     self._event(conn, row["project_id"], "ticket_updated", actor, ticket_id=row["id"], field=k,
                                 old=None if long else row[k], new=None if long else v)
             if comment:
                 conn.execute("UPDATE tickets SET updated_at=? WHERE id=?", (ts, row["id"]))
                 self._event(conn, row["project_id"], "comment", actor, ticket_id=row["id"], body=comment)
-        return self.get_ticket(key)
+        return _with_warnings(self.get_ticket(key))
 
     def add_comment(self, key: str, body: str, actor: str | None = None) -> dict:
         if not isinstance(body, str) or not body.strip():
@@ -652,7 +676,8 @@ class Store:
         }
 
     def patchnotes(self, slug: str, *, version: str | None = None, since: str | None = None,
-                   include_chores: bool = False, draft: bool = False, fmt: str = "md") -> dict | str:
+                   include_chores: bool = False, draft: bool = False, with_resolution: bool = False,
+                   fmt: str = "md") -> dict | str:
         conn = self.read()
         project = self._project_row(conn, slug)
         if not version and not since:
@@ -673,7 +698,8 @@ class Store:
             where.append("closed_at>=?")
             args.append(since)
         tickets = [_row(r) for r in conn.execute(
-            f"SELECT key, title, description, type, urgency, status, component, tags, closed_at FROM tickets"
+            f"SELECT key, title, description, type, urgency, status, component, tags, closed_at,"
+            f" fixed_in, resolution_note FROM tickets"
             f" WHERE {' AND '.join(where)} ORDER BY {order}", args)]
         sections = []
         for type_, heading in PATCHNOTE_SECTIONS:
@@ -711,7 +737,8 @@ class Store:
             for t in s["items"]:
                 comp = f"**{t['component']}:** " if t["component"] else ""
                 mark = f" [{t['status']}]" if draft else ""
-                lines.append(f"- {comp}{t['title']} ({t['key']}){mark}")
+                note = f" — {t['resolution_note']}" if with_resolution and t["resolution_note"] else ""
+                lines.append(f"- {comp}{t['title']} ({t['key']}){mark}{note}")
             lines.append("")
         return "\n".join(lines).rstrip() + "\n"
 

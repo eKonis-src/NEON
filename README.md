@@ -83,7 +83,9 @@ neon ticket list --urgency P0,P1 -q "login"     # filter + search
 neon ticket list --since 7d --sort updated
 neon ticket show APP-12 / history APP-12
 neon ticket create --title ... --type bug --urgency P1 --release 1.0.1   # or --json - for a full payload
-neon ticket update APP-12 --status done --comment "fixed in a1b2c3"
+neon ticket update APP-12 --status done --fixed-in a1b2c3 --resolution "Saving large files no longer crashes"
+                                                # create/update print warnings to stderr (also in the JSON "warnings" list),
+                                                # e.g. done without target_release or without fixed_in; the write still happens
 neon updates --since 24h                        # audit-log activity feed
 neon suggest-release --urgency P2 --type feature
 neon release list | create 1.1.0 | update 1.1.0 --status in_progress | ship 1.1.0 --carry-over-to 1.1.1
@@ -92,6 +94,7 @@ neon release list | create 1.1.0 | update 1.1.0 --status in_progress | ship 1.1.
 #   --force ships anyway and lists them as "unfinished"
 neon patchnotes --version 1.1.0 [--format json] # or --since 14d
 neon patchnotes --version 1.1.0 --draft         # preview: all tickets of 1.1.0 (not wontfix/duplicate), with status
+neon patchnotes --version 1.1.0 --with-resolution  # append " — <resolution note>" to lines that have one (combines with --draft)
 neon health
 ```
 
@@ -113,10 +116,15 @@ change in the audit log.
 | `GET /api/v1/projects/{slug}/summary` | dashboard |
 | `GET /api/v1/projects/{slug}/events?since=` | activity feed |
 | `GET /api/v1/projects/{slug}/suggest-release?urgency=&type=` | release suggestion |
-| `GET /api/v1/projects/{slug}/patchnotes?version=\|since=&format=md\|json&include_chores=1&draft=1` | patch notes; `draft=1` (needs `version`) previews all non-wontfix/duplicate tickets of the version with their status |
+| `GET /api/v1/projects/{slug}/patchnotes?version=\|since=&format=md\|json&include_chores=1&draft=1&with_resolution=1` | patch notes; `draft=1` (needs `version`) previews all non-wontfix/duplicate tickets of the version with their status; `with_resolution=1` appends ` — <resolution_note>` to Markdown lines that have one. JSON items include `fixed_in` and `resolution_note` |
 | `GET, POST /api/v1/projects/{slug}/releases` · `PATCH .../releases/{v}` · `POST .../releases/{v}/ship` | releases |
 | `GET, POST /api/v1/projects/{slug}/tickets` | filters: `status, urgency, type, release, component, assignee, tag, q, updated_since, sort, limit` |
 | `GET, PATCH /api/v1/tickets/{key}` · `POST .../comments` · `GET .../events` | single ticket |
+
+Ticket writes (create, update, comment) return the ticket plus a `warnings` list (always present, possibly
+empty) of non-blocking hints: a `done` ticket without `target_release` (or with `backlog`) won't appear in
+any versioned patch notes, and a `done` ticket should record `fixed_in`. Tickets carry optional
+`fixed_in` (commit SHA, PR URL…, max 500 chars) and `resolution_note` (user-facing, max 5000 chars).
 
 Nothing is ever deleted through the API. Tickets are closed as `done`, `wontfix` or `duplicate`.
 

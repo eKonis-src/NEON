@@ -109,6 +109,7 @@ TICKET_FIELDS = {
     "urgency": "urgency", "status": "status", "release": "target_release", "component": "component",
     "tags": "tags", "reporter": "reporter", "assignee": "assignee", "source": "source",
     "rationale": "ai_rationale", "confidence": "confidence", "duplicate_of": "duplicate_of",
+    "fixed_in": "fixed_in", "resolution": "resolution_note",
 }
 
 
@@ -171,6 +172,8 @@ def build_parser() -> argparse.ArgumentParser:
         tp.add_argument("--rationale", help="why this classification/urgency/release")
         tp.add_argument("--confidence", type=float, help="0..1 classification confidence")
         tp.add_argument("--duplicate-of")
+        tp.add_argument("--fixed-in", help="what resolved it: commit SHA, PR URL, ...")
+        tp.add_argument("--resolution", help="one-line user-facing resolution note")
         tp.add_argument("--json", dest="json_payload", metavar="FILE",
                         help="read the full payload as JSON from FILE or '-' (flags override)")
     t.add_parser("show").add_argument("key")
@@ -231,6 +234,8 @@ def build_parser() -> argparse.ArgumentParser:
     pn.add_argument("--include-chores", action="store_true")
     pn.add_argument("--draft", action="store_true",
                     help="preview: all tickets of --version except wontfix/duplicate, with status")
+    pn.add_argument("--with-resolution", action="store_true",
+                    help="append ' — <resolution note>' to each Markdown line that has one")
     return p
 
 
@@ -324,12 +329,16 @@ def run(argv=None) -> object:
             raise SystemExit("neon: patchnotes --draft requires --version")
         return c.request("GET", f"/api/v1/projects/{need_project()}/patchnotes", query={
             "version": args.version, "since": parse_since(args.since), "format": args.format,
-            "include_chores": "1" if args.include_chores else None, "draft": "1" if args.draft else None})
+            "include_chores": "1" if args.include_chores else None, "draft": "1" if args.draft else None,
+            "with_resolution": "1" if args.with_resolution else None})
     raise SystemExit(f"neon: unknown command {cmd}")
 
 
 def main(argv=None) -> int:
     out = run(argv)
+    if isinstance(out, dict):
+        for w in out.get("warnings") or []:
+            print(f"neon: warning: {w}", file=sys.stderr)
     if isinstance(out, str):
         sys.stdout.write(out if out.endswith("\n") else out + "\n")
     else:

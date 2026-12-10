@@ -85,6 +85,11 @@ MIGRATIONS: dict[int, str] = {
     CREATE INDEX ix_events_project_ts ON events(project_id, ts);
     CREATE INDEX ix_events_ticket_ts  ON events(ticket_id, ts);
     """,
+    # NEON-14: how a ticket was resolved (commit SHA / PR URL, and a user-facing note).
+    6: """
+    ALTER TABLE tickets ADD COLUMN fixed_in TEXT;
+    ALTER TABLE tickets ADD COLUMN resolution_note TEXT;
+    """,
 }
 
 SCHEMA_VERSION = max(MIGRATIONS)

@@ -17,11 +17,15 @@ step project;       neon project create smoke --prefix SMK --version 1.0.0 --bri
 export NEON_PROJECT=smoke
 step ticket;        neon ticket create --title "Crash on save" --type bug --urgency P1 --release 1.0.1 | grep -q SMK-1
 step suggest;       neon suggest-release --urgency P2 --type feature | grep -q '"1.1.0"'
-step close;         neon ticket update SMK-1 --status "done" --comment fixed | grep -q '"done"'
+step close-warn;    neon ticket create --title "No release" --type bug --urgency P3 --status "done" 2>&1 >/dev/null \
+                      | grep -q 'warning: status is done but target_release is not set'
+step close;         neon ticket update SMK-1 --status "done" --fixed-in abc123 --resolution "Saving works again" \
+                      --comment fixed | grep -q '"warnings": \[\]'
 step release;       neon release create 1.0.1 --title "Smoke fixes" | grep -q '"planned"'
 step ship-unknown;  { neon release ship 9.9.9 2>&1 || true; } | grep -q 'HTTP 404: release 9.9.9 not found'
 step ship;          neon release ship 1.0.1 | grep -q '"project_version": "1.0.1"'
-step patchnotes;    neon patchnotes --version 1.0.1 | grep -q 'Crash on save (SMK-1)'
+step patchnotes;    neon patchnotes --version 1.0.1 | grep -q 'Crash on save (SMK-1)$'
+step resolution;    neon patchnotes --version 1.0.1 --with-resolution | grep -q 'Crash on save (SMK-1) — Saving works again'
 step updates;       neon updates --since 1h | grep -q release_shipped
 step backup;        python3 -m neon.backup run | grep -q sha256
 step readiness;     neon health | grep -q '"status": "ok"'
