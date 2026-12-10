@@ -212,7 +212,8 @@ class Handler(BaseHTTPRequestHandler):
         q = self.query
         fmt = q.get("format", "md")
         out = self.store.patchnotes(slug, version=q.get("version"), since=q.get("since"),
-                                    include_chores=q.get("include_chores") in ("1", "true", "yes"), fmt=fmt)
+                                    include_chores=q.get("include_chores") in ("1", "true", "yes"),
+                                    draft=q.get("draft") in ("1", "true", "yes"), fmt=fmt)
         if fmt == "json":
             self._send(200, out)
         else:

@@ -19,6 +19,11 @@ it counts toward patch notes once its status is `done`.
    `neon -p X patchnotes --version 1.4.0` gives a plain Markdown baseline grouped by
    Security / New features / Improvements / Performance / Bug fixes / Documentation.
    Chores are excluded unless `--include-chores`.
+   To preview or draft the changelog of an **unfinished** release, add `--draft`
+   (`neon -p X patchnotes --version 1.4.0 --draft [--format json]`): it includes every ticket
+   targeting the version whatever its status (except wontfix/duplicate), marks each line with
+   its status (e.g. `[open]`), and reports `done_count` / `not_done_count`. `--draft` needs
+   `--version`. Never present not-done items as shipped — flag them or leave them out.
 2. Also read `neon -p X summary` (brief + state) so the tone matches the product and audience.
 3. Rewrite for the audience the user asked for (default: end users):
    - **User-facing notes**: lead with the 1–3 most valuable changes in a short intro, then

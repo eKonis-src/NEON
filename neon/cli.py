@@ -227,6 +227,8 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--since", help="done since: 7d, ISO date")
     pn.add_argument("--format", choices=["md", "json"], default="md")
     pn.add_argument("--include-chores", action="store_true")
+    pn.add_argument("--draft", action="store_true",
+                    help="preview: all tickets of --version except wontfix/duplicate, with status")
     return p
 
 
@@ -312,9 +314,11 @@ def run(argv=None) -> object:
             body["carry_over_to"] = args.carry_over_to
         return c.request("POST", f"{base}/{_q(args.version)}/ship", body)
     if cmd == "patchnotes":
+        if args.draft and not args.version:
+            raise SystemExit("neon: patchnotes --draft requires --version")
         return c.request("GET", f"/api/v1/projects/{need_project()}/patchnotes", query={
             "version": args.version, "since": parse_since(args.since), "format": args.format,
-            "include_chores": "1" if args.include_chores else None})
+            "include_chores": "1" if args.include_chores else None, "draft": "1" if args.draft else None})
     raise SystemExit(f"neon: unknown command {cmd}")
 
 
