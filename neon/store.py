@@ -340,10 +340,15 @@ class Store:
         """Mark a release as shipped, bump the project version, optionally carry over unfinished work."""
         parse_semver(version)
         carry = _release_ref(payload, "carry_over_to")
+        create = payload.get("create", False)
+        if not isinstance(create, bool):
+            raise Invalid("create must be a boolean")
         ts = db.now()
         with self.tx() as conn:
             project = self._project_row(conn, slug)
             rel = self._get_release(conn, project["id"], version)
+            if rel is None and not create:
+                raise NotFound(f"release {version} not found; create it first or pass create=true (CLI: --create)")
             if rel is None:
                 conn.execute(
                     "INSERT INTO releases(project_id,version,status,title,notes,released_at,created_at,updated_at)"

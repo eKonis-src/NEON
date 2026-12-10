@@ -87,6 +87,7 @@ neon ticket update APP-12 --status done --comment "fixed in a1b2c3"
 neon updates --since 24h                        # audit-log activity feed
 neon suggest-release --urgency P2 --type feature
 neon release list | create 1.1.0 | update 1.1.0 --status in_progress | ship 1.1.0 --carry-over-to 1.1.1
+                                                # ship needs an existing release (404 otherwise); --create to make it on the fly
 neon patchnotes --version 1.1.0 [--format json] # or --since 14d
 neon health
 ```

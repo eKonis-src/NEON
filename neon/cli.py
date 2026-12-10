@@ -220,6 +220,7 @@ def build_parser() -> argparse.ArgumentParser:
     rs.add_argument("--carry-over-to", help="move unfinished tickets to this release")
     rs.add_argument("--title")
     rs.add_argument("--notes")
+    rs.add_argument("--create", action="store_true", help="create the release if it does not exist yet")
 
     pn = sub.add_parser("patchnotes", help="generate patch notes")
     g = pn.add_mutually_exclusive_group(required=True)
@@ -310,6 +311,8 @@ def run(argv=None) -> object:
             return c.request("PATCH", f"{base}/{_q(args.version)}", body)
         if args.carry_over_to:
             body["carry_over_to"] = args.carry_over_to
+        if args.create:
+            body["create"] = True
         return c.request("POST", f"{base}/{_q(args.version)}/ship", body)
     if cmd == "patchnotes":
         return c.request("GET", f"/api/v1/projects/{need_project()}/patchnotes", query={
