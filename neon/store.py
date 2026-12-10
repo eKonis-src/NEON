@@ -272,6 +272,8 @@ class Store:
                 _choice({"status": s}, "status", RELEASE_STATUSES)
             q += f" AND status IN ({','.join('?' * len(statuses))})"
             args += statuses
+            # An open (planned/in_progress) release never has a release date; hide legacy rows that do.
+            q += " AND NOT (status IN ('planned','in_progress') AND released_at IS NOT NULL)"
         releases = [_row(r) for r in conn.execute(q, args).fetchall()]
         counts = {
             r["target_release"]: (r["total"], r["done"])
@@ -317,6 +319,9 @@ class Store:
             return _row(self._get_release(conn, project["id"], version))
 
     def update_release(self, slug: str, version: str, payload: dict, actor: str | None = None) -> dict:
+        reopen = payload.get("reopen", False)
+        if not isinstance(reopen, bool):
+            raise Invalid("'reopen' must be a boolean")
         with self.tx() as conn:
             project = self._project_row(conn, slug)
             rel = self._get_release(conn, project["id"], version)
@@ -329,6 +334,13 @@ class Store:
                     raise Invalid(f"status 'released' cannot be set by update; ship the release with"
                                   f" 'neon release ship {version}' (POST .../releases/{version}/ship), which"
                                   " checks unfinished tickets and bumps the project version")
+            reopening = rel["status"] == "released" and "status" in fields
+            if reopening:
+                if not reopen:
+                    raise Conflict(f"release {version} was shipped at {rel['released_at']}; moving it back to"
+                                   f" {fields['status']} clears its release date: pass reopen=true"
+                                   " (CLI: --reopen) to confirm")
+                fields["released_at"] = None
             for f, max_len in (("title", 200), ("notes", 50000), ("target_date", 40)):
                 if f in payload:
                     fields[f] = _text(payload, f, max_len=max_len)
@@ -338,10 +350,19 @@ class Store:
             conn.execute(f"UPDATE releases SET {sets}, updated_at=? WHERE id=?",
                          (*fields.values(), db.now(), rel["id"]))
             for k, v in fields.items():
-                if rel[k] != v and k != "released_at":
+                if reopening and k == "status":
+                    self._event(conn, project["id"], "release_reopened", actor, field=f"{version}.status",
+                                old=rel["status"], new=v, body=f"was released at {rel['released_at']}")
+                elif rel[k] != v and k != "released_at":
                     self._event(conn, project["id"], "release_updated", actor, field=f"{version}.{k}",
                                 old=rel[k] if k != "notes" else None, new=v if k != "notes" else None)
-            return _row(self._get_release(conn, project["id"], version))
+            release = _row(self._get_release(conn, project["id"], version))
+            if reopening:
+                release["warnings"] = []
+                if project["version"] == version:
+                    release["warnings"].append(f"project version stays at {version}; set it with project"
+                                               " update if needed")
+            return release
 
     def ship_release(self, slug: str, version: str, payload: dict, actor: str | None = None) -> dict:
         """Mark a release as shipped, bump the project version, optionally carry over unfinished work."""

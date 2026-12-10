@@ -215,6 +215,8 @@ def build_parser() -> argparse.ArgumentParser:
     ru.add_argument("--notes")
     ru.add_argument("--target-date")
     ru.add_argument("--status", choices=["planned", "in_progress", "released", "cancelled"])
+    ru.add_argument("--reopen", action="store_true",
+                    help="confirm moving a shipped release back out of released (clears released_at)")
     rs = r.add_parser("ship", help="mark released, bump project version")
     rs.add_argument("version")
     rs.add_argument("--carry-over-to", help="move unfinished tickets to this release")
@@ -311,6 +313,8 @@ def run(argv=None) -> object:
         if action == "create":
             return c.request("POST", base, {**body, "version": args.version})
         if action == "update":
+            if args.reopen:
+                body["reopen"] = True
             return c.request("PATCH", f"{base}/{_q(args.version)}", body)
         if args.carry_over_to:
             body["carry_over_to"] = args.carry_over_to

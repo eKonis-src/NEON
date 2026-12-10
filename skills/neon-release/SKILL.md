@@ -80,5 +80,20 @@ keys, and nothing is changed. Show the user those tickets and ask what to do:
   `unfinished`). **Never use `--force` without the user's explicit OK.**
 - Or close / re-target them individually first, then ship with no flag.
 
+### Reopening a shipped release
+
+Moving a released release back to `planned` / `in_progress` / `cancelled` fails with
+**409 Conflict** unless you confirm with `--reopen` (API: `"reopen": true`). Only do it when the
+user explicitly asks to un-release / reopen:
+
+```bash
+neon -p X --actor claude release update 1.4.0 --status planned --reopen
+```
+
+This clears `released_at` and records a `release_reopened` event. The project version is **not**
+rolled back: if the response has `warnings` ("project version stays at 1.4.0 ..."), ask the user
+whether to set it back (`neon -p X project update --version 1.3.2`). Re-ship later with
+`release ship` as usual.
+
 After shipping, offer to update the project state
 (`neon -p X project update --state "..."`) and to generate the patch notes.
