@@ -652,12 +652,17 @@ class Store:
         }
 
     def patchnotes(self, slug: str, *, version: str | None = None, since: str | None = None,
-                   include_chores: bool = False, fmt: str = "md") -> dict | str:
+                   include_chores: bool = False, draft: bool = False, fmt: str = "md") -> dict | str:
         conn = self.read()
         project = self._project_row(conn, slug)
         if not version and not since:
             raise Invalid("give either 'version' or 'since'")
-        where, args = ["project_id=?", "status='done'"], [project["id"]]
+        if draft and (not version or since):
+            raise Invalid("'draft' requires 'version' and cannot be combined with 'since'")
+        # draft: every ticket targeting the version except wontfix/duplicate, whatever its status
+        status_filter = "status NOT IN ('wontfix','duplicate')" if draft else "status='done'"
+        order = "urgency, status<>'done', COALESCE(closed_at, created_at), id" if draft else "urgency, closed_at"
+        where, args = ["project_id=?", status_filter], [project["id"]]
         release = None
         if version:
             parse_semver(version)
@@ -668,8 +673,8 @@ class Store:
             where.append("closed_at>=?")
             args.append(since)
         tickets = [_row(r) for r in conn.execute(
-            f"SELECT key, title, description, type, urgency, component, tags, closed_at FROM tickets"
-            f" WHERE {' AND '.join(where)} ORDER BY urgency, closed_at", args)]
+            f"SELECT key, title, description, type, urgency, status, component, tags, closed_at FROM tickets"
+            f" WHERE {' AND '.join(where)} ORDER BY {order}", args)]
         sections = []
         for type_, heading in PATCHNOTE_SECTIONS:
             if type_ == "chore" and not include_chores:
@@ -677,17 +682,24 @@ class Store:
             items = [t for t in tickets if t["type"] == type_]
             if items:
                 sections.append({"type": type_, "heading": heading, "items": items})
+        shown = [t for s in sections for t in s["items"]]
+        done_count = sum(t["status"] == "done" for t in shown)
         data = {
-            "project": project["name"], "version": version, "since": since,
+            "project": project["name"], "version": version, "since": since, "draft": draft,
             "release": _row(release), "ticket_count": len(tickets), "sections": sections,
+            "done_count": done_count, "not_done_count": len(shown) - done_count,
         }
         if fmt == "json":
             return data
         if fmt != "md":
             raise Invalid("'format' must be md or json")
         date = (release["released_at"] or release["target_date"] or "")[:10] if release else ""
-        title = f"# {project['name']} {version or 'changes since ' + since[:10]}"
+        title = f"# {project['name']} {version or 'changes since ' + since[:10]}" + (" (draft)" if draft else "")
         lines = [title + (f" — {date}" if date else ""), ""]
+        if draft:
+            n = len(shown)
+            lines += [f"{n} ticket{'' if n == 1 else 's'}: {done_count} done,"
+                      f" {data['not_done_count']} not done", ""]
         if release and release["title"]:
             lines += [f"_{release['title']}_", ""]
         if release and release["notes"]:
@@ -698,7 +710,8 @@ class Store:
             lines.append(f"## {s['heading']}")
             for t in s["items"]:
                 comp = f"**{t['component']}:** " if t["component"] else ""
-                lines.append(f"- {comp}{t['title']} ({t['key']})")
+                mark = f" [{t['status']}]" if draft else ""
+                lines.append(f"- {comp}{t['title']} ({t['key']}){mark}")
             lines.append("")
         return "\n".join(lines).rstrip() + "\n"
 
