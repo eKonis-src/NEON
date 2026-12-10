@@ -52,6 +52,12 @@ neon -p X ticket list --release 1.4.0 --status active --brief     # show what's 
 neon -p X --actor claude release ship 1.4.0 --carry-over-to 1.4.1
 ```
 
+The release must already exist (`release list` / `release create`): shipping a version with
+no release record fails with 404 and leaves the project version untouched, so a typo like
+`ship 1.30.0` can't bump the project. Only pass `--create` (API: `"create": true`) when the
+user deliberately wants to record and ship a release that was never planned; it then inserts it
+as released, using `--title` / `--notes`.
+
 `ship` marks the release released, sets `released_at`, bumps the project's `version` (if
 newer) and, with `--carry-over-to`, moves unfinished tickets to the next release (recorded in
 each ticket's history). Without it, unfinished tickets are listed in the response — ask the

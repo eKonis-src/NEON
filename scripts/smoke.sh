@@ -18,6 +18,8 @@ export NEON_PROJECT=smoke
 step ticket;        neon ticket create --title "Crash on save" --type bug --urgency P1 --release 1.0.1 | grep -q SMK-1
 step suggest;       neon suggest-release --urgency P2 --type feature | grep -q '"1.1.0"'
 step close;         neon ticket update SMK-1 --status "done" --comment fixed | grep -q '"done"'
+step release;       neon release create 1.0.1 --title "Smoke fixes" | grep -q '"planned"'
+step ship-unknown;  { neon release ship 9.9.9 2>&1 || true; } | grep -q 'HTTP 404: release 9.9.9 not found'
 step ship;          neon release ship 1.0.1 | grep -q '"project_version": "1.0.1"'
 step patchnotes;    neon patchnotes --version 1.0.1 | grep -q 'Crash on save (SMK-1)'
 step updates;       neon updates --since 1h | grep -q release_shipped

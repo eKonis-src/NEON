@@ -9,6 +9,7 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -144,6 +145,7 @@ class TestReleases(StoreCase):
         self.assertEqual((r["suggested_release"], r["release_exists"]), ("1.4.0", True))
 
     def test_ship_bumps_version_and_carries_over(self):
+        self.store.create_release("app", {"version": "1.2.4"})
         done = self.ticket(target_release="1.2.4")
         self.store.update_ticket(done["key"], {"status": "done"})
         left = self.ticket(target_release="1.2.4", title="unfinished")
@@ -155,8 +157,28 @@ class TestReleases(StoreCase):
             self.store.ship_release("app", "1.2.4", {})
 
     def test_ship_older_version_does_not_downgrade(self):
+        self.store.create_release("app", {"version": "1.0.9"})
         self.store.ship_release("app", "1.0.9", {})
         self.assertEqual(self.store.get_project("app")["version"], "1.2.3")
+
+    def test_ship_unknown_version_is_refused(self):
+        with self.assertRaisesRegex(NotFound, r"release 1\.30\.0 not found.*create=true"):
+            self.store.ship_release("app", "1.30.0", {"title": "typo"})
+        self.assertEqual(self.store.get_project("app")["version"], "1.2.3")
+        self.assertEqual(self.store.list_releases("app"), [])
+        for bad in ("yes", 1, None):
+            with self.assertRaises(Invalid):
+                self.store.ship_release("app", "1.30.0", {"create": bad})
+        self.assertEqual(self.store.get_project("app")["version"], "1.2.3")
+
+    def test_ship_with_create_inserts_released_release(self):
+        out = self.store.ship_release("app", "1.3.0", {"create": True, "title": "Hotfix", "notes": "n"})
+        self.assertEqual(out["project_version"], "1.3.0")
+        self.assertEqual((out["release"]["status"], out["release"]["title"], out["release"]["notes"]),
+                         ("released", "Hotfix", "n"))
+        self.assertTrue(out["release"]["released_at"])
+        with self.assertRaises(Conflict):
+            self.store.ship_release("app", "1.3.0", {"create": True})
 
     def test_patchnotes(self):
         for title, type_ in (("Fix crash", "bug"), ("Add export", "feature"), ("Bump deps", "chore")):
@@ -264,6 +286,13 @@ class TestHTTP(unittest.TestCase):
         status, md = self.call("GET", "/api/v1/projects/web/patchnotes?version=0.0.1")
         self.assertIn("- x (WEB-1)", md)
         self.assertEqual(self.call("GET", "/api/v1/projects/nope")[0], 404)
+        status, err = self.call("POST", "/api/v1/projects/web/releases/0.0.1/ship", {})
+        self.assertEqual(status, 404)
+        self.assertIn("create=true", err["error"])
+        self.assertEqual(self.call("POST", "/api/v1/projects/web/releases/0.0.1/ship", {"create": "yes"})[0], 400)
+        self.assertEqual(self.call("GET", "/api/v1/projects/web")[1]["version"], "0.0.0")
+        status, shipped = self.call("POST", "/api/v1/projects/web/releases/0.0.1/ship", {"create": True})
+        self.assertEqual((status, shipped["project_version"]), (200, "0.0.1"))
         self.assertEqual(self.call("POST", "/api/v1/projects/web/tickets", {"title": "x"})[0], 400)
         self.assertEqual(self.call("DELETE", "/api/v1/projects/web")[0], 405)
         self.assertEqual(self.call("POST", "/api/v1/projects", {"slug": "y" * 10, "brief": "z" * 5000})[0], 400)
@@ -276,6 +305,14 @@ class TestCLI(unittest.TestCase):
         self.assertIsNone(cli.parse_since(None))
         with self.assertRaises(SystemExit):
             cli.parse_since("yesterday-ish")
+
+    def test_release_ship_create_flag(self):
+        calls = []
+        with mock.patch.object(cli.Client, "request", lambda _c, *a: calls.append(a)):
+            for extra in ([], ["--create"]):
+                cli.run(["--url", "http://127.0.0.1:1", "-p", "app", "release", "ship", "1.0.0", *extra])
+        self.assertEqual(calls, [("POST", "/api/v1/projects/app/releases/1.0.0/ship", {}),
+                                 ("POST", "/api/v1/projects/app/releases/1.0.0/ship", {"create": True})])
 
 
 if __name__ == "__main__":
