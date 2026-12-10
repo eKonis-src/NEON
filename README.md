@@ -91,6 +91,7 @@ neon release list | create 1.1.0 | update 1.1.0 --status in_progress | ship 1.1.
 #   ship refuses (409) while active tickets still target the release: --carry-over-to moves them,
 #   --force ships anyway and lists them as "unfinished"
 neon patchnotes --version 1.1.0 [--format json] # or --since 14d
+neon patchnotes --version 1.1.0 --draft         # preview: all tickets of 1.1.0 (not wontfix/duplicate), with status
 neon health
 ```
 
@@ -112,7 +113,7 @@ change in the audit log.
 | `GET /api/v1/projects/{slug}/summary` | dashboard |
 | `GET /api/v1/projects/{slug}/events?since=` | activity feed |
 | `GET /api/v1/projects/{slug}/suggest-release?urgency=&type=` | release suggestion |
-| `GET /api/v1/projects/{slug}/patchnotes?version=\|since=&format=md\|json&include_chores=1` | patch notes |
+| `GET /api/v1/projects/{slug}/patchnotes?version=\|since=&format=md\|json&include_chores=1&draft=1` | patch notes; `draft=1` (needs `version`) previews all non-wontfix/duplicate tickets of the version with their status |
 | `GET, POST /api/v1/projects/{slug}/releases` · `PATCH .../releases/{v}` · `POST .../releases/{v}/ship` | releases |
 | `GET, POST /api/v1/projects/{slug}/tickets` | filters: `status, urgency, type, release, component, assignee, tag, q, updated_since, sort, limit` |
 | `GET, PATCH /api/v1/tickets/{key}` · `POST .../comments` · `GET .../events` | single ticket |

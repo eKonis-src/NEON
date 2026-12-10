@@ -235,6 +235,45 @@ class TestReleases(StoreCase):
         data = self.store.patchnotes("app", version="1.3.0", include_chores=True, fmt="json")
         self.assertEqual(data["ticket_count"], 3)
         self.assertIn("Maintenance", [s["heading"] for s in data["sections"]])
+        self.assertFalse(data["draft"])
+        self.assertEqual({t["status"] for s in data["sections"] for t in s["items"]}, {"done"})
+        self.assertEqual((data["done_count"], data["not_done_count"]), (3, 0))
+
+    def test_patchnotes_non_draft_output_unchanged(self):
+        t = self.ticket(title="Fix crash", component="store", target_release="1.3.0")
+        self.store.update_ticket(t["key"], {"status": "done"})
+        self.ticket(title="Still open", target_release="1.3.0")
+        self.assertEqual(self.store.patchnotes("app", version="1.3.0"),
+                         "# app 1.3.0\n\n## Bug fixes\n- **store:** Fix crash (APP-1)\n")
+
+    def test_patchnotes_draft(self):
+        def make(title, status, **kw):
+            t = self.ticket(title=title, **{"target_release": "1.3.0", **kw})
+            if status != "open":
+                self.store.update_ticket(t["key"], {"status": status})
+            return t["key"]
+        make("Open bug", "open", component="store")              # APP-1
+        make("Busy bug", "in_progress")                          # APP-2
+        make("Done bug", "done")                                 # APP-3
+        make("Rejected", "wontfix")                              # APP-4
+        make("Dupe", "duplicate")                                # APP-5
+        make("Urgent open", "open", urgency="P0")                # APP-6
+        make("Chore open", "open", type="chore")                 # APP-7
+        make("Elsewhere", "open", target_release="1.4.0")        # APP-8
+        md = self.store.patchnotes("app", version="1.3.0", draft=True)
+        self.assertTrue(md.startswith("# app 1.3.0 (draft)\n\n4 tickets: 1 done, 3 not done\n"), md)
+        self.assertIn("## Bug fixes\n- Urgent open (APP-6) [open]\n- Done bug (APP-3) [done]\n"
+                      "- **store:** Open bug (APP-1) [open]\n- Busy bug (APP-2) [in_progress]\n", md)
+        for absent in ("Rejected", "Dupe", "Chore open", "Elsewhere"):
+            self.assertNotIn(absent, md)
+        data = self.store.patchnotes("app", version="1.3.0", draft=True, include_chores=True, fmt="json")
+        self.assertTrue(data["draft"])
+        self.assertEqual((data["done_count"], data["not_done_count"]), (1, 4))
+        items = {t["key"]: t["status"] for s in data["sections"] for t in s["items"]}
+        self.assertEqual(items, {"APP-1": "open", "APP-2": "in_progress", "APP-3": "done",
+                                 "APP-6": "open", "APP-7": "open"})
+        with self.assertRaises(Invalid):
+            self.store.patchnotes("app", since="2020-01-01", draft=True)
 
     def test_summary(self):
         self.ticket(urgency="P0", target_release="1.2.4")
@@ -327,14 +366,27 @@ class TestHTTP(unittest.TestCase):
         self.assertEqual(self.call("PATCH", "/api/v1/tickets/web-1", {"status": "done"})[1]["status"], "done")
         status, md = self.call("GET", "/api/v1/projects/web/patchnotes?version=0.0.1")
         self.assertIn("- x (WEB-1)", md)
+        self.call("POST", "/api/v1/projects/web/tickets",
+                  {"title": "y", "type": "feature", "urgency": "P2", "target_release": "0.0.1"})
+        status, md = self.call("GET", "/api/v1/projects/web/patchnotes?version=0.0.1&draft=true")
+        self.assertIn("(draft)", md)
+        self.assertIn("- y (WEB-2) [open]", md)
+        status, data = self.call("GET", "/api/v1/projects/web/patchnotes?version=0.0.1&draft=1&format=json")
+        self.assertEqual((data["draft"], data["done_count"], data["not_done_count"]), (True, 1, 1))
+        status, err = self.call("GET", "/api/v1/projects/web/patchnotes?since=2020-01-01&draft=yes")
+        self.assertEqual(status, 400)
+        self.assertIn("draft", json.dumps(err))
         self.assertEqual(self.call("GET", "/api/v1/projects/nope")[0], 404)
         status, err = self.call("POST", "/api/v1/projects/web/releases/0.0.1/ship", {})
         self.assertEqual(status, 404)
         self.assertIn("create=true", err["error"])
         self.assertEqual(self.call("POST", "/api/v1/projects/web/releases/0.0.1/ship", {"create": "yes"})[0], 400)
         self.assertEqual(self.call("GET", "/api/v1/projects/web")[1]["version"], "0.0.0")
-        status, shipped = self.call("POST", "/api/v1/projects/web/releases/0.0.1/ship", {"create": True})
-        self.assertEqual((status, shipped["project_version"]), (200, "0.0.1"))
+        status, err = self.call("POST", "/api/v1/projects/web/releases/0.0.1/ship", {"create": True})
+        self.assertEqual(status, 409)  # WEB-2 is still open (NEON-2 guard)
+        status, shipped = self.call("POST", "/api/v1/projects/web/releases/0.0.1/ship",
+                                    {"create": True, "carry_over_to": "0.0.2"})
+        self.assertEqual((status, shipped["project_version"], shipped["carried_over_to"]), (200, "0.0.1", "0.0.2"))
         self.assertEqual(self.call("POST", "/api/v1/projects/web/tickets", {"title": "x"})[0], 400)
         self.assertEqual(self.call("DELETE", "/api/v1/projects/web")[0], 405)
         self.assertEqual(self.call("POST", "/api/v1/projects", {"slug": "y" * 10, "brief": "z" * 5000})[0], 400)
@@ -373,6 +425,11 @@ class TestCLI(unittest.TestCase):
         args = cli.build_parser().parse_args(["release", "ship", "1.3.0", "--force"])
         self.assertTrue(args.force)
         self.assertFalse(cli.build_parser().parse_args(["release", "ship", "1.3.0"]).force)
+
+    def test_patchnotes_draft_requires_version(self):
+        with self.assertRaises(SystemExit) as cm:
+            cli.run(["--url", "http://127.0.0.1:9", "-p", "app", "patchnotes", "--since", "7d", "--draft"])
+        self.assertIn("--draft requires --version", str(cm.exception))
 
 
 if __name__ == "__main__":
