@@ -2,7 +2,8 @@
 
     python3 -m neon.server
 
-Unauthenticated: GET /healthz, /readyz, /metrics, /version
+Unauthenticated: GET /healthz, /readyz, /version, and /metrics unless NEON_METRICS_TOKEN is set
+(then /metrics needs `Authorization: Bearer` with that token or NEON_TOKEN).
 Everything under /api/v1 requires `Authorization: Bearer $NEON_TOKEN`.
 The acting user/agent is taken from the `X-Neon-Actor` header and recorded in the audit log.
 """
@@ -79,12 +80,24 @@ class Handler(BaseHTTPRequestHandler):
             raise NeonError("request body must be a JSON object")
         return body
 
+    def _bearer(self) -> str:
+        header = self.headers.get("Authorization", "")
+        return header[7:] if header.startswith("Bearer ") else ""
+
     def _authorized(self) -> bool:
         if not self.cfg.token:
             return True
-        header = self.headers.get("Authorization", "")
-        supplied = header[7:] if header.startswith("Bearer ") else ""
-        return hmac.compare_digest(supplied.encode(), self.cfg.token.encode())
+        return hmac.compare_digest(self._bearer().encode(), self.cfg.token.encode())
+
+    def _metrics_authorized(self) -> bool:
+        """/metrics is open unless NEON_METRICS_TOKEN is set; then it or NEON_TOKEN is required."""
+        if not self.cfg.metrics_token:
+            return True
+        supplied = self._bearer().encode()
+        ok = hmac.compare_digest(supplied, self.cfg.metrics_token.encode())
+        if self.cfg.token:
+            ok = hmac.compare_digest(supplied, self.cfg.token.encode()) or ok
+        return ok
 
     @property
     def actor(self) -> str:
@@ -102,6 +115,9 @@ class Handler(BaseHTTPRequestHandler):
                 match = pattern.match(path)
                 if match and m == method:
                     if path.startswith("/api/") and not self._authorized():
+                        self._send(401, {"error": "missing or invalid bearer token"})
+                        return
+                    if path == "/metrics" and not self._metrics_authorized():
                         self._send(401, {"error": "missing or invalid bearer token"})
                         return
                     getattr(self, name)(*(unquote(g) for g in match.groups()))

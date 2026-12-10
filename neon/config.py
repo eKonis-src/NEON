@@ -15,6 +15,7 @@ class Config:
     backup_max_age_hours: float
     min_free_mb: int
     max_body_bytes: int
+    metrics_token: str | None = None  # if set, GET /metrics needs it (or NEON_TOKEN)
 
     @classmethod
     def from_env(cls, env=os.environ) -> "Config":
@@ -27,4 +28,5 @@ class Config:
             backup_max_age_hours=float(env.get("NEON_BACKUP_MAX_AGE_HOURS", "13")),
             min_free_mb=int(env.get("NEON_MIN_FREE_MB", "200")),
             max_body_bytes=int(env.get("NEON_MAX_BODY_BYTES", str(1024 * 1024))),
+            metrics_token=env.get("NEON_METRICS_TOKEN") or None,
         )
