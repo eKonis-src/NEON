@@ -50,6 +50,7 @@ jobs:
       - name: health probe unit
         run: sudo systemctl start neon-health.service && systemctl status neon-health --no-pager || test $? -eq 3
       - name: readiness is ok (backup taken by installer)
-        run: curl -fsS http://127.0.0.1:6366/readyz | tee /dev/stderr | grep -q '"status": "ok"'
+        run: |
+          curl -fsS http://127.0.0.1:6366/readyz | tee /dev/stderr | grep -q '"status": "ok"'
       - if: failure()
         run: sudo journalctl -u 'neon*' -n 200 --no-pager
