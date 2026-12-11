@@ -33,7 +33,7 @@ The installer is idempotent (run it again to upgrade). It:
 | database | `/var/lib/neon/neon.db` |
 | backups | `/var/backups/neon` |
 | server config + API token (generated once) | `/etc/neon/neon.env` (root:neon 0640) |
-| client config for the user who ran sudo | `~/.config/neon/config.json` (0600) |
+| client config for the user who ran sudo, with a per-actor token named after that user (never the admin token) | `~/.config/neon/config.json` (0600) |
 | Claude skills | `~/.claude/skills/neon-*` |
 | systemd units | `neon.service`, `neon-backup.timer`, `neon-health.timer` |
 
@@ -67,7 +67,20 @@ it is kept only as an "on behalf of" note: alice's token with `--actor claude` i
 `alice (via claude)`. With no `NEON_TOKEN` at all (localhost development) the header, or
 `anonymous`, is recorded as before.
 
-Give each person and agent their own token:
+The installer already gives the user who ran it (and the Claude skills, which use the same
+client config) a per-actor token named after that user (`NEON_CLIENT_TOKEN_NAME=...` overrides the
+name). The admin token stays only in `/etc/neon/neon.env`; use it for token management:
+
+```bash
+sudo bash -c 'set -a; . /etc/neon/neon.env; neon token list'
+```
+
+Upgrading from 0.2.0 or earlier: those installers copied the admin token into the client config.
+Re-running `sudo ./scripts/install.sh` replaces it with a per-actor token (if a token with that
+name already exists it is rotated, so its old secret stops working). Other per-actor tokens
+already in the config are kept.
+
+Give each other person and agent their own token:
 
 ```bash
 neon token create alice          # prints {"name", "token", "created_at"}; the token is shown only once

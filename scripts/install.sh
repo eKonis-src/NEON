@@ -5,7 +5,8 @@
 # - database   -> /var/lib/neon/neon.db
 # - backups    -> /var/backups/neon     (every 6h via neon-backup.timer)
 # - config     -> /etc/neon/neon.env    (token generated once, never overwritten)
-# - client cfg -> ~$SUDO_USER/.config/neon/config.json
+# - client cfg -> ~$SUDO_USER/.config/neon/config.json (per-actor token named after the user,
+#                 NEON_CLIENT_TOKEN_NAME overrides; the admin token is never copied there)
 # - skills     -> ~$SUDO_USER/.claude/skills/neon-*
 set -euo pipefail
 
@@ -66,14 +67,55 @@ if [[ -n "$TARGET_HOME" && "$TARGET_USER" != root ]]; then
   echo "==> client config + Claude skills for $TARGET_USER"
   CFG_DIR="$TARGET_HOME/.config/neon"
   install -d -o "$TARGET_USER" -g "$TARGET_USER" -m 0700 "$CFG_DIR"
-  NEON_URL="http://127.0.0.1:${NEON_PORT}" CFG="$CFG_DIR/config.json" python3 - <<'PY'
-import json, os
-path = os.environ["CFG"]
+  # NEON-39: the client config (also read by the Claude skills) gets a per-actor token, never the
+  # admin token. The admin token stays in /etc/neon/neon.env; use it for token management with
+  #   sudo bash -c 'set -a; . /etc/neon/neon.env; neon token list'
+  NEON_URL="http://127.0.0.1:${NEON_PORT}" CFG="$CFG_DIR/config.json" TARGET_USER="$TARGET_USER" \
+    TOKEN_NAME="${NEON_CLIENT_TOKEN_NAME:-}" python3 - <<'PY'
+import json, os, re, urllib.error, urllib.request
+
+path, url, admin = os.environ["CFG"], os.environ["NEON_URL"], os.environ["NEON_TOKEN"]
 try:
     cfg = json.load(open(path))
 except Exception:
     cfg = {}
-cfg.update({"url": os.environ["NEON_URL"], "token": os.environ["NEON_TOKEN"]})
+name = os.environ["TOKEN_NAME"] or re.sub(r"[^a-z0-9._-]", "-", os.environ["TARGET_USER"].lower())[:40]
+if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,39}", name) or name in ("admin", "anonymous"):
+    name = "client"
+
+
+def admin_post(route, body):
+    req = urllib.request.Request(url + route, data=json.dumps(body).encode(), method="POST",
+                                 headers={"Authorization": f"Bearer {admin}", "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        return json.load(r)
+
+
+def token_works(tok):
+    req = urllib.request.Request(url + "/api/v1/projects", headers={"Authorization": f"Bearer {tok}"})
+    try:
+        with urllib.request.urlopen(req, timeout=10):
+            return True
+    except urllib.error.HTTPError:
+        return False
+
+
+current = cfg.get("token")
+if current and current != admin and current.startswith("neon_") and token_works(current):
+    print("    client config already holds a per-actor token; kept")
+else:
+    if current == admin:
+        print("    replacing the admin token in the client config with a per-actor token")
+    try:
+        issued = admin_post("/api/v1/tokens", {"name": name})
+        print(f"    created per-actor token '{name}' for the client config")
+    except urllib.error.HTTPError as e:
+        if e.code != 409:
+            raise
+        issued = admin_post(f"/api/v1/tokens/{name}/rotate", {})  # secret unknown here: issue a new one
+        print(f"    token '{name}' already existed; rotated it for the client config")
+    cfg["token"] = issued["token"]
+cfg["url"] = url
 cfg.setdefault("default_project", "neon")
 fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 with os.fdopen(fd, "w") as f:

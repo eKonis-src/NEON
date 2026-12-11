@@ -96,7 +96,11 @@ matching tickets first, confirm, then update each.
 ## API tokens
 
 Each person or agent should have their own token; the audit log records the token's name, with
-`--actor` only added as "(via ...)". Token commands need the admin token (others get HTTP 403):
+`--actor` only added as "(via ...)". Token commands need the admin token (others get HTTP 403).
+Since 0.2.1 the client config you use holds a per-actor token, so these return 403 for you: give
+the user the command to run themselves with the admin token, e.g.
+`sudo bash -c 'set -a; . /etc/neon/neon.env; neon token create alice'`. Never ask them to paste
+the admin token into the conversation.
 
 ```bash
 neon token create alice     # secret is printed once: hand it over, don't paste it into tickets
