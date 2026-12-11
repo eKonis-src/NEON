@@ -162,6 +162,8 @@ neon ticket similar --text "search takes forever on big projects" [--status acti
 neon ticket list --since 7d --sort updated
 neon ticket list --status active --sort reports --brief   # most reported first (report_count DESC)
 neon ticket show APP-12 / history APP-12
+#   lists (ticket list/similar/history, updates, project/release/token list) print an aligned table
+#   on a terminal and JSON when piped; force either with --format table|json or NEON_FORMAT=table|json
 neon ticket create --title ... --type bug --urgency P1 --release 1.0.1   # or --json - for a full payload
 neon ticket update APP-12 --status done --fixed-in a1b2c3 --resolution "Saving large files no longer crashes"
                                                 # create/update print warnings to stderr (also in the JSON "warnings" list),
@@ -170,7 +172,7 @@ neon ticket link APP-12 APP-15 --kind blocks    # kinds: relates, blocks, regres
 neon ticket unlink APP-12 APP-15 --kind blocks  # links show up in `ticket show` (both directions)
 neon ticket report APP-12 --feedback "<verbatim>" --source email --reporter bob   # duplicate report: report_count+1
                                                 # --feedback - reads the feedback from stdin
-neon updates --since 24h                        # audit-log activity feed
+neon updates --since 24h                        # audit-log activity feed, one line per event on a terminal
 neon suggest-release --urgency P2 --type feature
 neon release list | create 1.1.0 | update 1.1.0 --status in_progress | ship 1.1.0 --carry-over-to 1.1.1
                                                 # ship needs an existing release (404 otherwise); --create to make it on the fly

@@ -1,4 +1,5 @@
-"""NEON-17: web UI — static serving, /meta, /stats, /changes, multi-key sort, multi-value release filter."""
+"""NEON-17: web UI — static serving, /meta, /stats, /changes, multi-key sort, multi-value release filter —
+and human-readable CLI output (--format table|json, one line per event)."""
 from __future__ import annotations
 
 import json
@@ -9,11 +10,13 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from test_neon import StoreCase  # noqa: E402
 
+from neon import cli, table  # noqa: E402
 from neon.config import DEFAULT_WEB_DIR, Config, parse_web_dir  # noqa: E402
 from neon.server import make_server  # noqa: E402
 from neon.store import Invalid, parse_fixed_in  # noqa: E402
@@ -185,6 +188,59 @@ class TestWebConfig(unittest.TestCase):
             finally:
                 httpd.shutdown()
                 httpd.server_close()
+
+
+TICKET = {"key": "APP-1", "urgency": "P1", "type": "bug", "status": "open", "target_release": "1.3.0",
+          "title": "Login\nfails  on Safari", "report_count": 1, "updated_at": "2026-12-10T10:00:00Z"}
+
+
+class TestCliTable(unittest.TestCase):
+    def test_ticket_table_aligns_and_drops_empty_columns(self):
+        out = table.tickets([TICKET, {**TICKET, "key": "APP-12", "report_count": 3, "target_release": None}])
+        lines = out.splitlines()
+        self.assertTrue(lines[0].startswith("KEY     PRI"))
+        self.assertIn("Login fails on Safari", lines[2])          # one line, spaces collapsed
+        self.assertIn("-", lines[3].split()[4])                   # no version shows as "-"
+        self.assertTrue(lines[-1].endswith("2 tickets"))
+        self.assertNotIn("SCORE", lines[0])
+        self.assertNotIn("REP", table.tickets([TICKET]).splitlines()[0])  # nobody reported twice: no column
+
+    def test_event_lines(self):
+        ev = [{"ts": "2026-12-10T10:00:00Z", "actor": "alice", "kind": "ticket_updated", "ticket": "APP-1",
+               "field": "status", "old_value": "open", "new_value": "done"},
+              {"ts": "2026-12-10T10:01:00Z", "actor": None, "kind": "comment", "ticket": "APP-1",
+               "body": "line one\nline two"},
+              {"ts": "2026-12-10T10:02:00Z", "actor": "bob", "kind": "ticket_created", "ticket": "APP-2",
+               "ticket_title": "New"}]
+        lines = table.events(ev).splitlines()
+        self.assertEqual(len(lines), 3)
+        self.assertTrue(lines[0].endswith("APP-1 status: open -> done"))
+        self.assertTrue(lines[1].endswith("APP-1 comment: line one line two"))
+        self.assertIn(" -  ", lines[1])
+        self.assertTrue(lines[2].endswith("APP-2 created: New"))
+        self.assertEqual(table.events([]), "(no activity)")
+
+    def test_format_choice(self):
+        p = cli.build_parser()
+        args = p.parse_args(["ticket", "list"])
+        with mock.patch.dict(os.environ, {"NEON_FORMAT": ""}):
+            with mock.patch.object(sys.stdout, "isatty", return_value=False):
+                self.assertEqual(cli.output_format(args), "json")          # pipes and agents get JSON
+            with mock.patch.object(sys.stdout, "isatty", return_value=True):
+                self.assertEqual(cli.output_format(args), "table")         # a person gets a table
+                self.assertEqual(cli.output_format(p.parse_args(["ticket", "list", "--format", "json"])), "json")
+                self.assertEqual(cli.output_format(p.parse_args(["ticket", "show", "APP-1"])), "json")
+        with mock.patch.dict(os.environ, {"NEON_FORMAT": "table"}):
+            self.assertEqual(cli.output_format(args), "table")
+        # patchnotes keeps its own --format (markdown|json)
+        self.assertEqual(p.parse_args(["patchnotes", "--format", "json", "--since", "7d"]).format, "json")
+
+    def test_main_prints_table(self):
+        with mock.patch.object(cli, "run", return_value=[TICKET]), \
+                mock.patch.object(sys, "stdout", new_callable=lambda: __import__("io").StringIO()) as buf:
+            self.assertEqual(cli.main(["ticket", "list", "--format", "table"]), 0)
+        self.assertIn("APP-1", buf.getvalue())
+        self.assertNotIn("{", buf.getvalue())
 
 
 if __name__ == "__main__":
