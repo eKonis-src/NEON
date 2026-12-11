@@ -1,6 +1,6 @@
 [project]
 name = "neon"
-version = "0.2.0"
+version = "0.2.1"
 description = "AI-native, zero-dependency ticket service with Claude skills"
 requires-python = ">=3.10"
 dependencies = []

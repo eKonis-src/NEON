@@ -74,8 +74,16 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(data)
         self._status = status
 
+    def _content_length(self) -> int:
+        """Declared body length. Negative or non-integer values are rejected (NEON-38, NEON-50):
+        rfile.read(-1) would read to EOF and bypass max_body_bytes."""
+        raw = (self.headers.get("Content-Length") or "0").strip()
+        if not (raw.isascii() and raw.isdigit()):  # rejects "-1", "+5", "1e3", "abc", "²"
+            raise NeonError("invalid Content-Length header")
+        return int(raw)
+
     def _json_body(self) -> dict:
-        length = int(self.headers.get("Content-Length") or 0)
+        length = self._content_length()
         if length > self.cfg.max_body_bytes:
             raise NeonError(f"request body larger than {self.cfg.max_body_bytes} bytes")
         if length == 0:
@@ -157,8 +165,8 @@ class Handler(BaseHTTPRequestHandler):
             log.exception("unhandled error on %s %s", method, self.path)
             self._send(500, {"error": "internal server error"})
         finally:
-            if int(self.headers.get("Content-Length") or 0) and not self._body_read:
-                self.close_connection = True  # unread body would corrupt the keep-alive stream
+            if self.headers.get("Content-Length", "0").strip() not in ("", "0") and not self._body_read:
+                self.close_connection = True  # unread (or unparseable) body would corrupt the keep-alive stream
             self.store.close()  # one short-lived connection per request thread
             if path not in ("/healthz",):
                 actor = self.actor if self._identity else self.headers.get("X-Neon-Actor", "-")
