@@ -29,7 +29,21 @@ scheduled, with your reasoning recorded so a human can audit it. All interaction
 
 ## 3. Dedupe before filing
 
-For each item run a search with 2–4 distinctive keywords:
+For each item, first ask NEON for similar tickets, passing your one- or two-sentence restatement of
+the issue (not the raw feedback, which is noisy). Use `--status all` so regressions of closed tickets
+show up too:
+
+```bash
+neon -p <slug> ticket similar --text "<the restated issue>" --status all
+```
+
+Each candidate has a `score` (0..1, relative to the best hit, so the top one is always 1.0) and the
+`matched_terms` that hit. A score alone does not make a duplicate: open the plausible candidates
+(`neon ticket show KEY`) and compare the actual symptom, component and conditions. Candidates that only
+share generic words ("error", "page", "slow") are not duplicates.
+
+If nothing convincing comes back, fall back to keyword searches with 2–4 distinctive words (stemmed,
+all words must match; also accepts an exact key):
 
 ```bash
 neon -p <slug> ticket list -q "safari login crash" --status active --brief
