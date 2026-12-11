@@ -123,6 +123,9 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("health", help="service readiness")
+    ui = sub.add_parser("ui", help="print (or open) the web UI URL, signed in with your token")
+    ui.add_argument("--open", action="store_true", help="open it in the default browser")
+    ui.add_argument("--no-token", action="store_true", help="leave the token out of the URL")
     sm = sub.add_parser("summary", help="project dashboard: brief, state, version, counts, urgent tickets,"
                                         " attention items")
     sm.add_argument("--stale-days", type=int, help="days a blocked ticket may go without updates (default 7)")
@@ -292,6 +295,14 @@ def run(argv=None) -> object:
             return json.loads(e.read())
         except urllib.error.URLError as e:
             raise SystemExit(f"neon: cannot reach {c.url} ({e.reason})") from None
+    if cmd == "ui":
+        query = {} if args.no_token or not token else {"token": token}
+        link = f"{c.url}/#/{_q(project) + '/dashboard' if project else ''}"
+        link += ("?" + urllib.parse.urlencode(query)) if query else ""
+        if args.open:
+            import webbrowser
+            webbrowser.open(link)
+        return link
     if cmd == "summary":
         qs = f"?stale_days={args.stale_days}" if args.stale_days is not None else ""
         return c.request("GET", f"/api/v1/projects/{need_project()}/summary{qs}")

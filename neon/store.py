@@ -136,6 +136,77 @@ def _semver_key(v: str) -> tuple:
         return (10**9, 0, 0, 0)  # 'backlog' and non-semver sort last
 
 
+LEGACY_SORTS = {"updated": "t.updated_at DESC", "created": "t.created_at DESC",
+                "urgency": "t.urgency ASC, t.updated_at DESC",
+                "relevance": "t.urgency ASC, t.updated_at DESC",
+                "reports": "t.report_count DESC, t.updated_at DESC"}
+# Multi-key sort (`sort=release,urgency`): each key in its natural order; prefix '-' to reverse.
+SORT_KEYS = ("release", "urgency", "status", "type", "created", "updated", "reports", "key")
+
+
+def _release_order(v: str | None) -> tuple:
+    """Versions by semver, then 'backlog', then no target at all."""
+    if v in (None, "", "unset"):
+        return (2, ())
+    if v == BACKLOG:
+        return (1, ())
+    return (0, _semver_key(v), v)
+
+
+def _parse_multi_sort(raw: str) -> list[tuple[str, bool]]:
+    keys = []
+    for part in str(raw).split(","):
+        part = part.strip()
+        if not part:
+            continue
+        desc = part.startswith("-")
+        name = part.lstrip("-")
+        if name not in SORT_KEYS:
+            raise Invalid("'sort' must be one of: relevance, urgency, updated, created, reports, or a"
+                          f" comma-separated list of: {', '.join(SORT_KEYS)} (prefix '-' to reverse)")
+        keys.append((name, desc))
+    if not keys:
+        raise Invalid("'sort' is empty")
+    return keys
+
+
+def _sort_tickets(tickets: list[dict], keys: list[tuple[str, bool]]) -> list[dict]:
+    natural = {  # natural order: earliest version, most urgent, workflow order, newest, most reported
+        "release": (lambda t: _release_order(t["target_release"]), False),
+        "urgency": (lambda t: t["urgency"], False),
+        "status": (lambda t: STATUSES.index(t["status"]), False),
+        "type": (lambda t: t["type"], False),
+        "created": (lambda t: t["created_at"], True),
+        "updated": (lambda t: t["updated_at"], True),
+        "reports": (lambda t: t["report_count"], True),
+        "key": (lambda t: int(t["key"].rsplit("-", 1)[1]), False),
+    }
+    out = sorted(tickets, key=lambda t: t["updated_at"], reverse=True)  # final tie-break
+    for name, desc in reversed(keys):  # stable sorts, least significant key first
+        fn, rev = natural[name]
+        out.sort(key=fn, reverse=rev != desc)
+    return out
+
+
+_PR_RE = re.compile(r"(https?://\S+?/(?:pull|pulls|merge_requests)/(\d+))")
+_SHA_RE = re.compile(r"(?<![0-9a-zA-Z/])([0-9a-f]{7,40})(?![0-9a-zA-Z])")
+
+
+def parse_fixed_in(text: str) -> dict:
+    """Recognise a pull/merge request URL and commit SHAs in a free-text `fixed_in`."""
+    text = text.strip()
+    pr = _PR_RE.search(text)
+    commits = _SHA_RE.findall(_PR_RE.sub(" ", text))
+    if pr:
+        url = pr.group(1).rstrip(").,")
+        return {"id": url, "kind": "pull_request", "url": url, "number": int(pr.group(2)),
+                "commits": commits, "raw": text}
+    if commits:
+        return {"id": commits[0], "kind": "commit", "url": None, "number": None, "commits": commits, "raw": text}
+    url = text if re.match(r"^https?://\S+$", text) else None
+    return {"id": text, "kind": "link" if url else "note", "url": url, "number": None, "commits": [], "raw": text}
+
+
 def _text(payload: dict, field: str, *, required=False, max_len=20000, allow_none=True):
     if field not in payload or payload[field] is None:
         if required:
@@ -886,9 +957,10 @@ class Store:
                         field=source, new=reporter, body=feedback)
         return self.get_ticket(key)
 
-    def list_tickets(self, slug: str, filters: dict) -> list[dict]:
-        conn = self.read()
-        project = self._project_row(conn, slug)
+    @staticmethod
+    def _ticket_where(project, filters: dict) -> tuple[list[str], list, list[str]]:
+        """WHERE clauses + args for the ticket filters shared by list_tickets and ticket_stats.
+        Returns (where, args, search_words)."""
         where, args = ["t.project_id=?"], [project["id"]]
 
         def multi(field: str, column: str, choices=None):
@@ -912,12 +984,20 @@ class Store:
         multi("component", "t.component")
         multi("assignee", "t.assignee")
         if filters.get("release"):
-            rel = filters["release"]
-            if rel in ("none", "unscheduled"):
-                where.append("(t.target_release IS NULL OR t.target_release='backlog')")
-            else:
-                where.append("t.target_release=?")
-                args.append(rel)
+            # comma-separated: versions, 'backlog', 'unset' (no target), or 'none'/'unscheduled' (no target or backlog)
+            clauses = []
+            for rel in (v.strip() for v in str(filters["release"]).split(",")):
+                if not rel:
+                    continue
+                if rel in ("none", "unscheduled"):
+                    clauses.append("(t.target_release IS NULL OR t.target_release='backlog')")
+                elif rel == "unset":
+                    clauses.append("t.target_release IS NULL")
+                else:
+                    clauses.append("t.target_release=?")
+                    args.append(rel)
+            if clauses:
+                where.append("(" + " OR ".join(clauses) + ")")
         if filters.get("tag"):
             where.append("EXISTS (SELECT 1 FROM json_each(t.tags) WHERE json_each.value=?)")
             args.append(str(filters["tag"]).lower())
@@ -929,6 +1009,12 @@ class Store:
             # every word must match the FTS index (stemmed; quoted, so never query syntax) or be the exact key
             where.append("(t.id IN (SELECT rowid FROM tickets_fts WHERE tickets_fts MATCH ?) OR t.key=?)")
             args += [_fts_phrase(word), word.upper()]
+        return where, args, words
+
+    def list_tickets(self, slug: str, filters: dict) -> list[dict]:
+        conn = self.read()
+        project = self._project_row(conn, slug)
+        where, args, words = self._ticket_where(project, filters)
         select, join, join_args, order_args = "", "", [], []
         if words:
             select = ", f.fts_rank AS fts_rank"
@@ -936,32 +1022,95 @@ class Store:
                     f" WHERE tickets_fts MATCH ?) f ON f.fts_id=t.id")
             join_args = [" OR ".join(_fts_phrase(w) for w in words)]
         sort = filters.get("sort") or ("relevance" if words else "urgency")
-        if sort == "relevance" and words:  # exact key matches first, then bm25 (lower is better)
+        multi_sort = _parse_multi_sort(sort) if sort not in LEGACY_SORTS else None
+        if multi_sort is not None:
+            order = "t.id ASC"  # sorted in Python below (semver and workflow order are not SQL orders)
+        elif sort == "relevance" and words:  # exact key matches first, then bm25 (lower is better)
             order = (f"CASE WHEN t.key IN ({','.join('?' * len(words))}) THEN 0 ELSE 1 END,"
                      " COALESCE(f.fts_rank, 0) ASC, t.urgency ASC, t.updated_at DESC")
             order_args = [w.upper() for w in words]
         else:
-            order = {"updated": "t.updated_at DESC", "created": "t.created_at DESC",
-                     "urgency": "t.urgency ASC, t.updated_at DESC",
-                     "relevance": "t.urgency ASC, t.updated_at DESC",
-                     "reports": "t.report_count DESC, t.updated_at DESC"}.get(sort)
-        if order is None:
-            raise Invalid("'sort' must be one of: relevance, urgency, updated, created, reports")
+            order = LEGACY_SORTS[sort]
         try:
             limit = max(1, min(int(filters.get("limit") or 100), 1000))
         except ValueError:
             raise Invalid("'limit' must be an integer") from None
         rows = conn.execute(
             f"SELECT t.*, p.slug AS project{select} FROM tickets t JOIN projects p ON p.id=t.project_id{join}"
-            f" WHERE {' AND '.join(where)} ORDER BY {order} LIMIT ?",
-            (*join_args, *args, *order_args, limit),
+            f" WHERE {' AND '.join(where)} ORDER BY {order}" + ("" if multi_sort else " LIMIT ?"),
+            (*join_args, *args, *order_args, *(() if multi_sort else (limit,))),
         ).fetchall()
         tickets = [_row(r) for r in rows]
+        if multi_sort:
+            tickets = _sort_tickets(tickets, multi_sort)[:limit]
         if words:
             for t in tickets:  # expose bm25 as higher-is-better; 0 for tickets matched only by key
                 rank = t.pop("fts_rank")
                 t["score"] = _sig(-rank) if rank is not None else 0.0
         return tickets
+
+    def ticket_stats(self, slug: str, filters: dict) -> dict:
+        """Counts of the tickets matching the list filters, per type, urgency, status, release and
+        component, plus every version the project knows (for filter pickers)."""
+        conn = self.read()
+        project = self._project_row(conn, slug)
+        where, args, _ = self._ticket_where(project, filters)
+        rows = conn.execute(
+            f"SELECT t.type, t.urgency, t.status, t.target_release, t.component FROM tickets t"
+            f" WHERE {' AND '.join(where)}", args).fetchall()
+        out = {
+            "total": len(rows),
+            "by_type": {k: 0 for k in TYPES},
+            "by_urgency": {k: 0 for k in URGENCIES},
+            "by_status": {k: 0 for k in STATUSES},
+            "by_release": {},
+            "by_component": {},
+        }
+        for r in rows:
+            out["by_type"][r["type"]] += 1
+            out["by_urgency"][r["urgency"]] += 1
+            out["by_status"][r["status"]] += 1
+            rel = r["target_release"] or "unset"
+            out["by_release"][rel] = out["by_release"].get(rel, 0) + 1
+            comp = r["component"] or "none"
+            out["by_component"][comp] = out["by_component"].get(comp, 0) + 1
+        out["by_release"] = dict(sorted(out["by_release"].items(), key=lambda kv: _release_order(kv[0])))
+        out["by_component"] = dict(sorted(out["by_component"].items(), key=lambda kv: (-kv[1], kv[0])))
+        versions = {r[0] for r in conn.execute(
+            "SELECT DISTINCT target_release FROM tickets WHERE project_id=? AND target_release IS NOT NULL",
+            (project["id"],))}
+        versions |= {r[0] for r in conn.execute("SELECT version FROM releases WHERE project_id=?", (project["id"],))}
+        out["versions"] = sorted(versions, key=_release_order)
+        return out
+
+    def changes(self, slug: str, release: str | None = None) -> list[dict]:
+        """Code changes (pull requests, commits) recorded in tickets' `fixed_in`, newest first.
+        Tickets sharing a pull request are grouped under it."""
+        conn = self.read()
+        project = self._project_row(conn, slug)
+        q = ("SELECT key, title, type, urgency, status, target_release, fixed_in, closed_at, updated_at"
+             " FROM tickets WHERE project_id=? AND fixed_in IS NOT NULL AND fixed_in<>''")
+        args: list = [project["id"]]
+        if release:
+            q += " AND target_release=?"
+            args.append(release)
+        groups: dict[str, dict] = {}
+        for r in conn.execute(q, args).fetchall():
+            ref = parse_fixed_in(r["fixed_in"])
+            g = groups.setdefault(ref["id"], {**ref, "tickets": [], "releases": [], "last_at": ""})
+            for c in ref["commits"]:
+                if c not in g["commits"]:
+                    g["commits"].append(c)
+            g["tickets"].append({k: r[k] for k in ("key", "title", "type", "urgency", "status",
+                                                   "target_release", "closed_at")})
+            if r["target_release"] and r["target_release"] not in g["releases"]:
+                g["releases"].append(r["target_release"])
+            g["last_at"] = max(g["last_at"], r["closed_at"] or r["updated_at"])
+        out = sorted(groups.values(), key=lambda g: g["last_at"], reverse=True)
+        for g in out:
+            g["releases"].sort(key=_release_order)
+            g["tickets"].sort(key=lambda t: int(t["key"].rsplit("-", 1)[1]))
+        return out
 
     def similar_tickets(self, slug: str, text: str | None, *, status: str | None = "active",
                         limit: int | str | None = 5) -> list[dict]:

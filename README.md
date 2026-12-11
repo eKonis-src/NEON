@@ -129,6 +129,25 @@ with a stated reason:
 | P2 | medium: has a workaround | next minor (or a minor that's already planned) |
 | P3 | low: polish, nice to have | `backlog` |
 
+## Web UI
+
+The server also serves a read-only web UI at `/` (same port, same tokens): a dashboard with the
+ticket mix by type, filters on priority, version and status and a one-click hand-off to the ticket
+list with those filters applied; a ticket list with filters, search and a two-level ordering
+(for example version, then priority inside each version); ticket details with triage reasoning,
+reports, links and history; releases with patch notes; the pull requests that closed tickets
+(from `fixed_in`); the activity log; and the project brief and state.
+
+```bash
+neon ui            # prints http://127.0.0.1:6366/#/<project>/dashboard?token=... ; --open opens it
+```
+
+The token in that link is kept by the browser (localStorage) and removed from the address bar;
+you can also paste a token on the page. Remote access goes through the same reverse proxy or
+tunnel as the API. The UI is plain HTML/CSS/ES modules in `neon/web/` with no build step:
+see [`neon/web/AGENTS.md`](neon/web/AGENTS.md) to change it or add a page (or have Claude do it).
+`NEON_WEB_DIR=/path` serves a customised copy instead, `NEON_WEB_DIR=off` turns the UI off.
+
 ## CLI
 
 ```bash
@@ -166,6 +185,7 @@ neon patchnotes --version 1.1.0 [--format json] # or --since 14d
 neon patchnotes --version 1.1.0 --draft         # preview: all tickets of 1.1.0 (not wontfix/duplicate), with status
 neon patchnotes --version 1.1.0 --with-resolution  # append " — <resolution note>" to lines that have one (combines with --draft)
 neon health
+neon ui [--open] [--no-token]                   # web UI link for the current project
 neon token create alice | list | rotate alice | revoke alice   # per-actor tokens (admin token only)
 ```
 
@@ -183,6 +203,8 @@ per-actor token (unknown or revoked → 401). The audit-log actor is derived fro
 | `GET /healthz` | liveness (process up), no auth |
 | `GET /readyz` | readiness: DB reachable and writable, schema current, disk space, backup age. `ok` / `degraded` → 200, `fail` → 503 |
 | `GET /metrics` | Prometheus text: ticket gauges, DB size, backup age, uptime, webhook counters (when enabled). Open unless `NEON_METRICS_TOKEN` is set; then it needs `Authorization: Bearer` with that token (or the main token) |
+| `GET /`, `GET /ui/*` | web UI static files (no auth: they hold no data; the page calls `/api/v1` with the user's token). Served with a strict CSP. `NEON_WEB_DIR` overrides the folder, `off` disables |
+| `GET /api/v1/meta` | enumerations for clients (types, urgencies, statuses, active/closed statuses, release statuses, link kinds, sort keys, attention kinds), server version, and the caller's `identity` |
 | `GET, POST /api/v1/projects` | list / create |
 | `GET, PATCH /api/v1/projects/{slug}` | brief, state, version, name, repo_url |
 | `GET /api/v1/projects/{slug}/summary?stale_days=7` | dashboard, plus `attention` (≤50 items `{kind, key, title, urgency, status, target_release, detail}`, sorted by urgency then kind) and `attention_counts` per kind (uncapped). Kinds: `urgent_not_started` (P0/P1 still open), `urgent_unassigned` (active P0/P1, no assignee), `stale_blocked` (blocked, no update for more than `stale_days`, 1–365, default 7), `released_target` / `cancelled_target` (active, targeting a released / cancelled release), `no_release` (active, no target release; `backlog` counts as scheduled). Closed tickets never appear; `most_reported` = top 5 active tickets with `report_count` > 1 |
@@ -190,7 +212,9 @@ per-actor token (unknown or revoked → 401). The audit-log actor is derived fro
 | `GET /api/v1/projects/{slug}/suggest-release?urgency=&type=` | release suggestion |
 | `GET /api/v1/projects/{slug}/patchnotes?version=\|since=&format=md\|json&include_chores=1&draft=1&with_resolution=1` | patch notes; `draft=1` (needs `version`) previews all non-wontfix/duplicate tickets of the version with their status; `with_resolution=1` appends ` — <resolution_note>` to Markdown lines that have one. JSON items include `fixed_in` and `resolution_note` |
 | `GET, POST /api/v1/projects/{slug}/releases` · `PATCH .../releases/{v}` · `POST .../releases/{v}/ship` | releases (`status: released` only via `.../ship`; POST/PATCH with it → 400; PATCH out of `released` needs `"reopen": true`, else 409) |
-| `GET, POST /api/v1/projects/{slug}/tickets` | filters: `status, urgency, type, release, component, assignee, tag, q, updated_since, sort, limit`. `q` is a full-text search (FTS5, porter stemming) over title, description, raw_feedback, component and tags, every word must match (or equal a ticket key); with `q` results are ordered by relevance (`sort=relevance`, the default then) and carry a `score` (bm25, higher = better); `sort=relevance\|urgency\|updated\|created\|reports` (reports = most reported first) |
+| `GET, POST /api/v1/projects/{slug}/tickets` | filters: `status, urgency, type, release, component, assignee, tag, q, updated_since, sort, limit`. `q` is a full-text search (FTS5, porter stemming) over title, description, raw_feedback, component and tags, every word must match (or equal a ticket key); with `q` results are ordered by relevance (`sort=relevance`, the default then) and carry a `score` (bm25, higher = better); `sort=relevance\|urgency\|updated\|created\|reports` (reports = most reported first), or a comma-separated multi-key order over `release, urgency, status, type, created, updated, reports, key` (natural order: earliest version first with `backlog` then no version last, most urgent, workflow order, A–Z, newest, most reported, lowest key; prefix `-` to reverse), e.g. `sort=release,urgency`. `release` takes several comma-separated values; besides versions: `backlog`, `unset` (no target) and `none`/`unscheduled` (either) |
+| `GET /api/v1/projects/{slug}/stats` | same filters as the ticket list (`status, urgency, type, release, component, assignee, tag, q, updated_since`): `total` and counts `by_type`, `by_urgency`, `by_status` (every value, zeros included), `by_release` (semver order, `backlog`, then `unset`), `by_component`, plus `versions` (every version known to the project, unfiltered) |
+| `GET /api/v1/projects/{slug}/changes?release=` | code changes recorded in tickets' `fixed_in`, newest first: pull/merge request URLs (`kind: pull_request`, `number`), else commit SHAs (`commit`), links or notes. Tickets sharing a pull request are grouped: `{id, kind, url, number, commits, raw, releases, last_at, tickets[]}` |
 | `GET /api/v1/projects/{slug}/tickets/similar?text=&status=active\|closed\|all&limit=5` | dedupe: tickets most similar to free text (any significant term may match; stopwords and 1–2 char words dropped), ranked by bm25. Each: `key, title, status, urgency, type, target_release, score` (0..1, relative to the best hit) and `matched_terms`. `limit` 1–50; empty `text` → 400 |
 | `GET, POST /api/v1/tokens` | admin token only (else 403): list per-actor tokens (no secrets) / create `{"name"}` → 201 `{name, token, created_at}`; the token is shown only once |
 | `POST /api/v1/tokens/{name}/revoke` · `POST .../rotate` | admin only: revoke (row kept) / issue a new secret (old one stops working) |
@@ -306,6 +330,7 @@ existing one. Migrations run automatically at startup.
 ## Layout
 
 ```
+neon/web/    web UI: index.html · css/ · js/ (api, router, pages/, components/) · AGENTS.md (how to change it)
 neon/        server.py (HTTP) · store.py (logic) · db.py (schema) · cli.py · backup.py · health.py · config.py · webhooks.py
 skills/      neon-feedback · neon-status · neon-release · neon-project   (Claude skills)
 deploy/      systemd units + neon.env.example
