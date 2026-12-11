@@ -178,6 +178,12 @@ def build_parser() -> argparse.ArgumentParser:
     cm = t.add_parser("comment")
     cm.add_argument("key")
     cm.add_argument("body")
+    for name in ("link", "unlink"):
+        lk = t.add_parser(name, help=f"{'add' if name == 'link' else 'remove'} a typed link KEY -> TO")
+        lk.add_argument("key")
+        lk.add_argument("to")
+        lk.add_argument("--kind", required=True, choices=["relates", "blocks", "regression_of", "duplicate_of"],
+                        help="KEY blocks TO / KEY regression_of TO / KEY duplicate_of TO / relates (symmetric)")
     ls = t.add_parser("list")
     ls.add_argument("--status", help="comma list; 'active' = open,in_progress,blocked,in_review; 'closed'")
     ls.add_argument("--urgency", help="comma list, e.g. P0,P1")
@@ -306,6 +312,9 @@ def run(argv=None) -> object:
             return c.request("GET", f"/api/v1/projects/{need_project()}/tickets/similar", query={
                 "text": _read_text(None, "-") if args.text == "-" else args.text,
                 "status": args.status, "limit": args.limit})
+        if action in ("link", "unlink"):
+            path = f"/api/v1/tickets/{_q(args.key)}/links" + ("/remove" if action == "unlink" else "")
+            return c.request("POST", path, {"to": args.to, "kind": args.kind})
         tickets = c.request("GET", f"/api/v1/projects/{need_project()}/tickets", query={
             "status": args.status, "urgency": args.urgency, "type": args.type, "release": args.release,
             "component": args.component, "assignee": args.assignee, "tag": args.tag, "q": args.query,

@@ -51,8 +51,35 @@ neon ticket comment ACME-12 "repro steps confirmed on staging"
 ```
 
 Always add a `--comment` explaining *why* for status changes other than starting work, and a
-`--rationale` when you change urgency or release. When closing as duplicate, also comment on
-the surviving ticket with any new information from the duplicate.
+`--rationale` when you change urgency or release.
+
+Duplicates: `--status duplicate` needs `--duplicate-of` (in the same command, or already set on
+the ticket). The target must be an existing ticket in the **same project**, not the ticket
+itself, and must not form a cycle (A dup of B while B is dup of A, or longer chains); otherwise
+NEON answers 400 and nothing changes. Keys are case-insensitive (`acme-12` → `ACME-12`). Point
+duplicates at the surviving ticket rather than at another duplicate. The surviving ticket
+automatically gets a `duplicate_linked` event ("ACME-13 marked as duplicate of this ticket") in
+its history; still comment on it with any new information from the duplicate. To undo, reopen
+and clear in one command: `neon ticket update ACME-13 --status open --duplicate-of ""`.
+
+## Links between tickets
+
+Typed links, read as "KEY kind TO":
+
+```bash
+neon ticket link ACME-20 ACME-21 --kind blocks          # ACME-21 shows blocked_by ACME-20
+neon ticket link ACME-30 ACME-12 --kind regression_of   # ACME-12 shows has_regression ACME-30
+neon ticket link ACME-22 OPS-4 --kind relates           # symmetric, stored once; any project
+neon ticket link ACME-13 ACME-12 --kind duplicate_of    # same as --duplicate-of (same project, NEON-5 rules)
+neon ticket unlink ACME-20 ACME-21 --kind blocks
+```
+
+`relates`, `blocks` and `regression_of` may cross projects; `duplicate_of` may not, and a ticket
+has at most one `duplicate_of` target. The `duplicate_of` link and the ticket's `duplicate_of`
+field are the same thing: setting either updates the other, and a ticket in status `duplicate`
+must be reopened before its link can be removed. Adding a link that exists answers 409.
+Unlinking removes the link but both tickets keep `link_added` / `link_removed` in their history.
+Use `blocks` together with `--status blocked` and a comment when work is actually stuck.
 
 If the user asks to close tickets in bulk (e.g. "everything merged in this PR"), list the
 matching tickets first, confirm, then update each.
