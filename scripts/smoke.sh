@@ -36,7 +36,11 @@ step close;         neon ticket update SMK-1 --status "done" --fixed-in abc123 -
                       --comment fixed | grep -q '"warnings": \[\]'
 step release;       neon release create 1.0.1 --title "Smoke fixes" | grep -q '"planned"'
 step ship-unknown;  { neon release ship 9.9.9 2>&1 || true; } | grep -q 'HTTP 404: release 9.9.9 not found'
+step no-bypass;     { neon release update 1.0.1 --status released 2>&1 || true; } | grep -q 'HTTP 400: .*release ship 1.0.1'
 step ship;          neon release ship 1.0.1 | grep -q '"project_version": "1.0.1"'
+step reopen-guard;  { neon release update 1.0.1 --status planned 2>&1 || true; } | grep -q 'HTTP 409: .*--reopen'
+step reopen;        neon release update 1.0.1 --status planned --reopen | grep -q '"released_at": null'
+step reship;        neon release ship 1.0.1 | grep -q '"status": "released"'
 step patchnotes;    neon patchnotes --version 1.0.1 | grep -q 'Crash on save (SMK-1)$'
 step resolution;    neon patchnotes --version 1.0.1 --with-resolution | grep -q 'Crash on save (SMK-1) — Saving works again'
 step updates;       neon updates --since 1h | grep -q release_shipped
