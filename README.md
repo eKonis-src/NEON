@@ -107,7 +107,7 @@ change in the audit log.
 |---|---|
 | `GET /healthz` | liveness (process up), no auth |
 | `GET /readyz` | readiness: DB reachable and writable, schema current, disk space, backup age. `ok` / `degraded` → 200, `fail` → 503 |
-| `GET /metrics` | Prometheus text: ticket gauges, DB size, backup age, uptime |
+| `GET /metrics` | Prometheus text: ticket gauges, DB size, backup age, uptime, webhook counters |
 | `GET, POST /api/v1/projects` | list / create |
 | `GET, PATCH /api/v1/projects/{slug}` | brief, state, version, name, repo_url |
 | `GET /api/v1/projects/{slug}/summary` | dashboard |
@@ -151,6 +151,40 @@ sudo -u neon env $(sudo cat /etc/neon/neon.env | xargs) PYTHONPATH=/opt/neon \
 sudo systemctl start neon
 ```
 
+**Webhooks.** NEON can POST to one or more URLs when an urgent ticket arrives, so a P0 filed at
+3am does not wait for someone to ask. It notifies on:
+
+- `ticket_created` with urgency at or above `NEON_WEBHOOK_MIN_URGENCY` (default `P1`),
+- `ticket_urgency_changed` when a ticket is raised *into* that threshold (e.g. P2 → P1; P1 → P0 does not notify again),
+- `release_shipped`, for every shipped release.
+
+To post into Slack, create an [incoming webhook](https://api.slack.com/messaging/webhooks) for the
+channel and add it to `/etc/neon/neon.env`, then `sudo systemctl restart neon`:
+
+```bash
+NEON_WEBHOOK_URLS=https://hooks.slack.com/services/T000/B000/XXXX   # comma-separate several URLs
+NEON_WEBHOOK_MIN_URGENCY=P1   # P0 = only critical
+NEON_WEBHOOK_TIMEOUT=5        # seconds per attempt
+```
+
+Only `http`/`https` URLs are accepted; the server refuses to start on a bad value. Each event is
+POSTed as JSON. Slack shows `text`, and other receivers can use the structured `neon` object:
+
+```json
+{"text": ":rotating_light: P0 bug NEON-12: Title (project neon) — target 0.2.1",
+ "neon": {"event": "ticket_created", "project": "neon", "actor": "claude", "ts": "2026-12-10T03:12:09.412Z",
+          "ticket": {"key": "NEON-12", "title": "Title", "type": "bug", "urgency": "P0",
+                     "status": "open", "target_release": "0.2.1"}}}
+```
+
+`ticket_urgency_changed` adds `"previous_urgency": "P2"`, and `release_shipped` carries
+`"release": {"version": "0.2.1", "title": "..."}` instead of `ticket`. Deliveries run on a
+background thread after the write is committed, so a slow or dead receiver never delays the
+API. Each delivery is retried 3 times (after 0.5s, 2s and 5s) on connection errors, 5xx and 429,
+then logged as a warning. If more than 1000 deliveries are waiting, new ones are dropped and logged.
+Pending deliveries are lost on restart. Logs show only the scheme and host of a URL, because the
+path is the secret. Watch `neon_webhooks_total{result="delivered|failed|dropped"}` in `/metrics`.
+
 ## Development
 
 ```bash
@@ -169,7 +203,7 @@ existing one. Migrations run automatically at startup.
 ## Layout
 
 ```
-neon/        server.py (HTTP) · store.py (logic) · db.py (schema) · cli.py · backup.py · health.py · config.py
+neon/        server.py (HTTP) · store.py (logic) · db.py (schema) · cli.py · backup.py · health.py · config.py · webhooks.py
 skills/      neon-feedback · neon-status · neon-release · neon-project   (Claude skills)
 deploy/      systemd units + neon.env.example
 scripts/     install.sh · smoke.sh

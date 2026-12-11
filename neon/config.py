@@ -3,6 +3,40 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from urllib.parse import urlparse
+
+WEBHOOK_URGENCIES = ("P0", "P1", "P2", "P3")
+
+
+def parse_webhook_urls(raw: str | None) -> tuple[str, ...]:
+    """Comma-separated list of http(s) URLs; empty means webhooks are disabled."""
+    urls = []
+    for part in (raw or "").split(","):
+        url = part.strip()
+        if not url:
+            continue
+        parsed = urlparse(url)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise ValueError(f"NEON_WEBHOOK_URLS: not an http(s) URL: {url!r}")
+        urls.append(url)
+    return tuple(urls)
+
+
+def parse_webhook_min_urgency(raw: str | None) -> str:
+    value = (raw or "P1").strip().upper()
+    if value not in WEBHOOK_URGENCIES:
+        raise ValueError(f"NEON_WEBHOOK_MIN_URGENCY must be one of {', '.join(WEBHOOK_URGENCIES)} (got {raw!r})")
+    return value
+
+
+def parse_webhook_timeout(raw: str | None) -> float:
+    try:
+        value = float(raw or "5")
+    except ValueError:
+        raise ValueError(f"NEON_WEBHOOK_TIMEOUT must be a number of seconds (got {raw!r})") from None
+    if value <= 0:
+        raise ValueError("NEON_WEBHOOK_TIMEOUT must be positive")
+    return value
 
 
 @dataclass(frozen=True)
@@ -15,6 +49,9 @@ class Config:
     backup_max_age_hours: float
     min_free_mb: int
     max_body_bytes: int
+    webhook_urls: tuple[str, ...] = ()
+    webhook_min_urgency: str = "P1"
+    webhook_timeout: float = 5.0
 
     @classmethod
     def from_env(cls, env=os.environ) -> "Config":
@@ -27,4 +64,7 @@ class Config:
             backup_max_age_hours=float(env.get("NEON_BACKUP_MAX_AGE_HOURS", "13")),
             min_free_mb=int(env.get("NEON_MIN_FREE_MB", "200")),
             max_body_bytes=int(env.get("NEON_MAX_BODY_BYTES", str(1024 * 1024))),
+            webhook_urls=parse_webhook_urls(env.get("NEON_WEBHOOK_URLS")),
+            webhook_min_urgency=parse_webhook_min_urgency(env.get("NEON_WEBHOOK_MIN_URGENCY")),
+            webhook_timeout=parse_webhook_timeout(env.get("NEON_WEBHOOK_TIMEOUT")),
         )

@@ -5,13 +5,16 @@ Everything returns plain dicts so the HTTP layer can serialise them directly.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import sqlite3
 import threading
 from contextlib import contextmanager
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 from . import db
+
+log = logging.getLogger("neon.store")
 
 TYPES = ("bug", "feature", "improvement", "performance", "security", "docs", "chore", "question")
 URGENCIES = ("P0", "P1", "P2", "P3")
@@ -32,6 +35,7 @@ PREFIX_RE = re.compile(r"^[A-Z][A-Z0-9]{1,9}$")
 SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:[-+][0-9A-Za-z.-]+)?$")
 KEY_RE = re.compile(r"^[A-Z][A-Z0-9]{1,9}-\d+$")
 BACKLOG = "backlog"
+NOTIFY_TICKET_FIELDS = ("title", "type", "urgency", "status", "target_release")
 
 PATCHNOTE_SECTIONS = [
     ("security", "Security"),
@@ -147,6 +151,7 @@ class Store:
     def __init__(self, path: str):
         self.path = path
         self._local = threading.local()
+        self._listeners: list[Callable[[dict], Any]] = []
         conn = db.connect(path)
         try:
             db.migrate(conn)
@@ -163,16 +168,41 @@ class Store:
 
     @contextmanager
     def tx(self) -> Iterator[sqlite3.Connection]:
-        """Write transaction. BEGIN IMMEDIATE serialises writers up front."""
+        """Write transaction. BEGIN IMMEDIATE serialises writers up front.
+
+        Notifications queued with `_notify` inside the transaction reach the listeners only after
+        COMMIT; a rollback discards them.
+        """
         conn = self._conn()
+        self._local.pending = []
         conn.execute("BEGIN IMMEDIATE")
         try:
             yield conn
         except BaseException:
             conn.execute("ROLLBACK")
+            self._local.pending = []
             raise
         else:
             conn.execute("COMMIT")
+            pending, self._local.pending = self._local.pending, []
+            self._deliver(pending)
+
+    def add_listener(self, fn: Callable[[dict], Any]) -> None:
+        """Register `fn(event)`, called after each committed write that produced a notification
+        (ticket_created, ticket_urgency_changed, release_shipped). Listener errors are logged, never raised."""
+        self._listeners.append(fn)
+
+    def _notify(self, event: dict) -> None:
+        if self._listeners:
+            self._local.pending.append(event)
+
+    def _deliver(self, events: list[dict]) -> None:
+        for event in events:
+            for fn in list(self._listeners):
+                try:
+                    fn(event)
+                except Exception:  # noqa: BLE001 - a listener must never break a committed write
+                    log.exception("store listener %r failed on %s", fn, event.get("kind"))
 
     def read(self) -> sqlite3.Connection:
         return self._conn()
@@ -376,6 +406,9 @@ class Store:
                 conn.execute("UPDATE releases SET status='released', released_at=?, updated_at=? WHERE id=?",
                              (ts, ts, rel["id"]))
             self._event(conn, project["id"], "release_shipped", actor, field="version", new=version)
+            title = rel["title"] if rel is not None else _text(payload, "title", max_len=200)
+            self._notify({"kind": "release_shipped", "project": slug, "actor": actor, "ts": ts,
+                          "release": {"version": version, "title": title}})
             if _semver_key(version) > _semver_key(project["version"]):
                 conn.execute("UPDATE projects SET version=?, updated_at=? WHERE id=?", (version, ts, project["id"]))
                 self._event(conn, project["id"], "project_updated", actor, field="version",
@@ -463,6 +496,8 @@ class Store:
             )
             self._event(conn, project["id"], "ticket_created", actor, ticket_id=cur.lastrowid,
                         body=f"{values['type']}/{values['urgency']}: {title}")
+            self._notify({"kind": "ticket_created", "project": slug, "actor": actor, "ts": ts,
+                          "ticket": {"key": key, **{f: values[f] for f in NOTIFY_TICKET_FIELDS}}})
         return self.get_ticket(key)
 
     def get_ticket(self, key: str) -> dict:
@@ -521,6 +556,12 @@ class Store:
                     long = k in ("description", "ai_rationale")
                     self._event(conn, row["project_id"], "ticket_updated", actor, ticket_id=row["id"], field=k,
                                 old=None if long else row[k], new=None if long else v)
+                if "urgency" in changed:
+                    slug = conn.execute("SELECT slug FROM projects WHERE id=?", (row["project_id"],)).fetchone()[0]
+                    after = {**dict(row), **changed}
+                    self._notify({"kind": "ticket_urgency_changed", "project": slug, "actor": actor, "ts": ts,
+                                  "previous_urgency": row["urgency"],
+                                  "ticket": {"key": row["key"], **{f: after[f] for f in NOTIFY_TICKET_FIELDS}}})
             if comment:
                 conn.execute("UPDATE tickets SET updated_at=? WHERE id=?", (ts, row["id"]))
                 self._event(conn, row["project_id"], "comment", actor, ticket_id=row["id"], body=comment)
