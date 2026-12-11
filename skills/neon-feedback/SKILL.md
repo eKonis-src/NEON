@@ -44,8 +44,16 @@ neon ticket comment KEY-12 "Another report (source: support email, 2026-12-10): 
 neon ticket update KEY-12 --urgency P1 --rationale "now 3 independent reports incl. paying customer"
 ```
 
-If it matches a closed ticket, file a new `bug` ticket that references it ("possible regression of
-KEY-12") in the description.
+If it matches a closed ticket, file a new `bug` ticket and link it to the old one with a typed
+`regression_of` link instead of free text in the description:
+
+```bash
+neon --actor claude ticket link KEY-31 KEY-12 --kind regression_of   # KEY-31 is the new ticket
+```
+
+Both tickets then show the relation (`regression_of` / `has_regression`) in `ticket show`. Use
+`--kind relates` for tickets that are connected but not duplicates (any project), and
+`--kind blocks` when one item can't be done before another.
 
 If you only spot the overlap after filing (e.g. two items of one batch describe the same
 problem), close the newer one with `--status duplicate --duplicate-of KEY-12`. `duplicate_of`
@@ -114,7 +122,7 @@ neon -p <slug> --actor claude ticket create --json - <<'JSON'
   "reporter": "jane@customer.example",
   "raw_feedback": "<the feedback, verbatim>",
   "description": "## Summary\n...\n\n## Impact\nWho/how many, workaround?\n\n## Steps / expected vs actual\n...\n\n## Acceptance criteria\n- ...\n\n## Open questions\n- ...",
-  "ai_rationale": "bug: worked in 1.2.2 (regression). P1: core login path, Safari ~30% of users, no workaround. 1.2.4: next patch, no new surface.",
+  "ai_rationale": "bug: worked in 1.2.2 (regression of KEY-12, link it after filing). P1: core login path, Safari ~30% of users, no workaround. 1.2.4: next patch, no new surface.",
   "confidence": 0.8
 }
 JSON

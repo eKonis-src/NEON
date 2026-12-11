@@ -19,6 +19,10 @@ STATUSES = ("open", "in_progress", "blocked", "in_review", "done", "wontfix", "d
 ACTIVE_STATUSES = ("open", "in_progress", "blocked", "in_review")
 CLOSED_STATUSES = ("done", "wontfix", "duplicate")
 RELEASE_STATUSES = ("planned", "in_progress", "released", "cancelled")
+LINK_KINDS = ("relates", "blocks", "regression_of", "duplicate_of")
+# how an incoming link reads from the target's side
+LINK_INVERSE = {"relates": "relates", "blocks": "blocked_by", "regression_of": "has_regression",
+                "duplicate_of": "duplicated_by"}
 
 URGENCY_LABELS = {
     "P0": "critical — outage, data loss, security hole; hotfix now",
@@ -233,6 +237,35 @@ class Store:
         """Back-reference on the surviving ticket's own history."""
         self._event(conn, target["project_id"], "duplicate_linked", actor, ticket_id=target["id"],
                     field="duplicated_by", new=key, body=f"{key} marked as duplicate of this ticket")
+
+    def _link_events(self, conn, event: str, src, dst, kind: str, actor: str | None):
+        """link_added / link_removed on both tickets, each in its own project's log."""
+        verb = "added" if event == "link_added" else "removed"
+        for a, b, label in ((src, dst, kind), (dst, src, LINK_INVERSE[kind])):
+            self._event(conn, a["project_id"], event, actor, ticket_id=a["id"], field=label,
+                        old=b["key"] if verb == "removed" else None, new=b["key"] if verb == "added" else None,
+                        body=f"{verb} link: {label} {b['key']}")
+
+    def _insert_link(self, conn, src, dst, kind: str, actor: str | None, ts: str):
+        try:
+            conn.execute("INSERT INTO ticket_links(project_id, src_ticket_id, dst_ticket_id, kind, created_at, actor)"
+                         " VALUES (?,?,?,?,?,?)", (src["project_id"], src["id"], dst["id"], kind, ts, actor))
+        except sqlite3.IntegrityError:
+            raise Conflict(f"link {src['key']} {kind} {dst['key']} already exists") from None
+        self._link_events(conn, "link_added", src, dst, kind, actor)
+
+    def _sync_duplicate_link(self, conn, src, target, actor: str | None, ts: str):
+        """Keep the duplicate_of link row in step with tickets.duplicate_of (target None = cleared)."""
+        for old in conn.execute(
+                "SELECT l.id, t.id, t.key, t.project_id FROM ticket_links l JOIN tickets t ON t.id=l.dst_ticket_id"
+                " WHERE l.src_ticket_id=? AND l.kind='duplicate_of'", (src["id"],)).fetchall():
+            if target is not None and old[1] == target["id"]:
+                return
+            conn.execute("DELETE FROM ticket_links WHERE id=?", (old[0],))
+            self._link_events(conn, "link_removed", src, {"id": old[1], "key": old[2], "project_id": old[3]},
+                              "duplicate_of", actor)
+        if target is not None:
+            self._insert_link(conn, src, target, "duplicate_of", actor, ts)
 
     # ------------------------------------------------------------------ projects
     def create_project(self, payload: dict, actor: str | None = None) -> dict:
@@ -499,6 +532,8 @@ class Store:
                         body=f"{values['type']}/{values['urgency']}: {title}")
             if target is not None:
                 self._duplicate_linked(conn, target, key, actor)
+                src = {"id": cur.lastrowid, "key": key, "project_id": project["id"]}
+                self._sync_duplicate_link(conn, src, target, actor, ts)
         return self.get_ticket(key)
 
     def get_ticket(self, key: str) -> dict:
@@ -514,6 +549,18 @@ class Store:
             dict(r) for r in conn.execute(
                 "SELECT ts, actor, body FROM events WHERE ticket_id=? AND kind='comment' ORDER BY id",
                 (row["id"],),
+            )
+        ]
+        ticket["links"] = [
+            {"kind": r["kind"] if r["direction"] == "outgoing" else LINK_INVERSE[r["kind"]],
+             "key": r["key"], "title": r["title"], "status": r["status"], "direction": r["direction"]}
+            for r in conn.execute(
+                "SELECT l.id, l.kind, 'outgoing' AS direction, t.key, t.title, t.status FROM ticket_links l"
+                " JOIN tickets t ON t.id=l.dst_ticket_id WHERE l.src_ticket_id=?"
+                " UNION ALL"
+                " SELECT l.id, l.kind, 'incoming' AS direction, t.key, t.title, t.status FROM ticket_links l"
+                " JOIN tickets t ON t.id=l.src_ticket_id WHERE l.dst_ticket_id=? ORDER BY 1",
+                (row["id"], row["id"]),
             )
         ]
         return ticket
@@ -569,10 +616,80 @@ class Store:
                                 old=None if long else row[k], new=None if long else v)
                 if target is not None:
                     self._duplicate_linked(conn, target, row["key"], actor)
+                if "duplicate_of" in changed:
+                    self._sync_duplicate_link(conn, row, target, actor, ts)
             if comment:
                 conn.execute("UPDATE tickets SET updated_at=? WHERE id=?", (ts, row["id"]))
                 self._event(conn, row["project_id"], "comment", actor, ticket_id=row["id"], body=comment)
         return self.get_ticket(key)
+
+    @staticmethod
+    def _link_payload(payload: dict) -> tuple[str, str]:
+        to = _upper(_text(payload, "to", required=True, max_len=30))
+        kind = _choice(payload, "kind", LINK_KINDS, required=True)
+        return to, kind
+
+    def add_link(self, key: str, payload: dict, actor: str | None = None) -> dict:
+        """Link `key` -> `to`. Other kinds may cross projects; duplicate_of follows the NEON-5 rules."""
+        to, kind = self._link_payload(payload)
+        ts = db.now()
+        with self.tx() as conn:
+            src = self._ticket_row(conn, key)
+            if to == src["key"]:
+                raise Invalid(f"cannot link {to} to itself")
+            dst = conn.execute("SELECT * FROM tickets WHERE key=?", (to,)).fetchone()
+            if dst is None:
+                raise Invalid(f"'to': ticket {to} does not exist")
+            if kind == "relates" and conn.execute(
+                    "SELECT 1 FROM ticket_links WHERE kind='relates' AND src_ticket_id=? AND dst_ticket_id=?",
+                    (dst["id"], src["id"])).fetchone():
+                raise Conflict(f"link {src['key']} relates {to} already exists")
+            if kind == "duplicate_of":
+                existing = conn.execute(
+                    "SELECT t.key FROM ticket_links l JOIN tickets t ON t.id=l.dst_ticket_id"
+                    " WHERE l.src_ticket_id=? AND l.kind='duplicate_of'", (src["id"],)).fetchone()
+                if existing and existing["key"] == to:
+                    raise Conflict(f"link {src['key']} duplicate_of {to} already exists")
+                if existing:
+                    raise Conflict(f"{src['key']} is already a duplicate of {existing['key']};"
+                                   " unlink it first or update duplicate_of")
+                self._duplicate_target(conn, src["project_id"], src["key"], to)
+                if src["duplicate_of"] != to:
+                    conn.execute("UPDATE tickets SET duplicate_of=? WHERE id=?", (to, src["id"]))
+                    self._event(conn, src["project_id"], "ticket_updated", actor, ticket_id=src["id"],
+                                field="duplicate_of", old=src["duplicate_of"], new=to)
+                    self._duplicate_linked(conn, dst, src["key"], actor)
+            self._insert_link(conn, src, dst, kind, actor, ts)
+            conn.execute("UPDATE tickets SET updated_at=? WHERE id IN (?,?)", (ts, src["id"], dst["id"]))
+            return_key = src["key"]
+        return self.get_ticket(return_key)
+
+    def remove_link(self, key: str, payload: dict, actor: str | None = None) -> dict:
+        """Remove a link row; the audit log keeps link_added and gains link_removed on both tickets."""
+        to, kind = self._link_payload(payload)
+        ts = db.now()
+        with self.tx() as conn:
+            src = self._ticket_row(conn, key)
+            dst = conn.execute("SELECT * FROM tickets WHERE key=?", (to,)).fetchone()
+            link = dst and conn.execute(
+                "SELECT id, src_ticket_id FROM ticket_links WHERE kind=? AND"
+                " ((src_ticket_id=? AND dst_ticket_id=?) OR (kind='relates' AND src_ticket_id=? AND dst_ticket_id=?))",
+                (kind, src["id"], dst["id"], dst["id"], src["id"])).fetchone()
+            if not link:
+                raise NotFound(f"no {kind} link from {src['key']} to {to}")
+            if kind == "duplicate_of":
+                if src["status"] == "duplicate":
+                    raise Invalid(f"{src['key']} is closed as a duplicate of {to}; change its status"
+                                  " (e.g. reopen it) before removing the duplicate_of link")
+                conn.execute("UPDATE tickets SET duplicate_of=NULL WHERE id=?", (src["id"],))
+                self._event(conn, src["project_id"], "ticket_updated", actor, ticket_id=src["id"],
+                            field="duplicate_of", old=src["duplicate_of"], new=None)
+            conn.execute("DELETE FROM ticket_links WHERE id=?", (link["id"],))
+            a, b = (src, dst) if link["src_ticket_id"] == src["id"] else (dst, src)
+            self._link_events(conn, "link_removed", a, b, kind, actor)
+            conn.execute("UPDATE tickets SET updated_at=? WHERE id IN (?,?)", (ts, src["id"], dst["id"]))
+            return_key = src["key"]
+        return self.get_ticket(return_key)
 
     def add_comment(self, key: str, body: str, actor: str | None = None) -> dict:
         if not isinstance(body, str) or not body.strip():

@@ -85,6 +85,29 @@ MIGRATIONS: dict[int, str] = {
     CREATE INDEX ix_events_project_ts ON events(project_id, ts);
     CREATE INDEX ix_events_ticket_ts  ON events(ticket_id, ts);
     """,
+    4: """
+    -- Typed links between tickets (NEON-12). 'relates' is symmetric and stored once.
+    CREATE TABLE ticket_links (
+        id             INTEGER PRIMARY KEY,
+        project_id     INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        src_ticket_id  INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+        dst_ticket_id  INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+        kind           TEXT NOT NULL CHECK (kind IN ('relates','blocks','regression_of','duplicate_of')),
+        created_at     TEXT NOT NULL,
+        actor          TEXT,
+        UNIQUE (src_ticket_id, dst_ticket_id, kind)
+    );
+    CREATE INDEX ix_ticket_links_src ON ticket_links(src_ticket_id);
+    CREATE INDEX ix_ticket_links_dst ON ticket_links(dst_ticket_id);
+
+    -- Backfill from tickets.duplicate_of where the target exists (same project, not itself).
+    INSERT OR IGNORE INTO ticket_links(project_id, src_ticket_id, dst_ticket_id, kind, created_at, actor)
+    SELECT t.project_id, t.id, d.id, 'duplicate_of', t.updated_at, 'migration'
+      FROM tickets t
+      JOIN tickets d ON d.key = UPPER(TRIM(t.duplicate_of))
+     WHERE t.duplicate_of IS NOT NULL AND d.id <> t.id AND d.project_id = t.project_id
+     ORDER BY t.id;
+    """,
 }
 
 SCHEMA_VERSION = max(MIGRATIONS)

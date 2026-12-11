@@ -29,6 +29,11 @@ All reads go through the `neon` CLI, which prints JSON. Use the project from the
 in_review) and `closed` (done, wontfix, duplicate). Use `--brief` for lists unless you need the
 descriptions; add `--limit` for big projects.
 
+`neon ticket show KEY` includes `links`: one entry per related ticket with `kind`, `key`,
+`title`, `status` and `direction`. Outgoing links read "this ticket kind KEY" (`blocks`,
+`regression_of`, `duplicate_of`, `relates`); incoming ones use the inverse label (`blocked_by`,
+`has_regression`, `duplicated_by`, `relates`).
+
 ## Answering
 
 - Lead with the answer, not the commands. Group by urgency (P0 → P3) or by release, whichever
@@ -38,7 +43,10 @@ descriptions; add `--limit` for big projects.
   releases shipped. Collapse noise (multiple edits to one ticket → one line).
 - Always quote ticket keys so the user can follow up. Mention the project's current version
   and the next planned release when relevant.
-- Flag things that look wrong: P0/P1 tickets not in progress, tickets targeted at an already
+- For a single ticket, show its links in the detail ("blocked by ACME-20 (in_progress)",
+  "regression of ACME-12 (done)", "duplicates: ACME-13, ACME-14") with each linked ticket's status.
+- Flag things that look wrong: P0/P1 tickets not in progress, tickets blocked by something
+  already done, tickets targeted at an already
   released version, long-blocked tickets, active tickets with no release.
 - Don't modify anything while answering a query; offer the change instead (see the
   neon-project skill for updates).
