@@ -12,7 +12,7 @@ All reads go through the `neon` CLI, which prints JSON. Use the project from the
 
 | question | command |
 |----------|---------|
-| Overview / "how's the project doing" | `neon -p X summary` (brief, state, version, counts, P0/P1 list, most reported, open releases) |
+| Overview / "how's the project doing" | `neon -p X summary` (brief, state, version, counts, P0/P1 list, most reported, open releases, attention items) |
 | Ongoing work | `neon -p X ticket list --status active --brief` |
 | Urgent stuff | `neon -p X ticket list --status active --urgency P0,P1` |
 | Blocked | `neon -p X ticket list --status blocked` |
@@ -46,8 +46,14 @@ descriptions; add `--limit` for big projects.
   and the next planned release when relevant.
 - For a single ticket, show its links in the detail ("blocked by ACME-20 (in_progress)",
   "regression of ACME-12 (done)", "duplicates: ACME-13, ACME-14") with each linked ticket's status.
-- Flag things that look wrong: P2/P3 tickets with a high `report_count`, P0/P1 tickets not in progress, tickets blocked by something
-  already done, tickets targeted at an already
-  released version, long-blocked tickets, active tickets with no release.
+- Report what needs attention from the summary's `attention` list (computed server-side, so
+  every client sees the same thing) rather than judging by eye. Each item has `kind`, `key`,
+  `detail`; `attention_counts` gives totals per kind (the list is capped at 50). Kinds:
+  `urgent_not_started` (P0/P1 still open), `urgent_unassigned`, `stale_blocked` (blocked with
+  no update for 7+ days; `--stale-days N` to change), `released_target` (targets an already
+  shipped release), `cancelled_target`, `no_release`. Mention the P0/P1 items first and
+  suggest a fix for each (start it, assign it, retarget it).
+- Beyond `attention`, also point out P2/P3 tickets with a high `report_count` (see
+  `most_reported`) and tickets blocked by something already done (see their links).
 - Don't modify anything while answering a query; offer the change instead (see the
   neon-project skill for updates).

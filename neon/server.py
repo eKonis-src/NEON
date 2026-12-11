@@ -238,7 +238,7 @@ class Handler(BaseHTTPRequestHandler):
 
     @route("GET", f"/api/v1/projects/{SEG}/summary")
     def project_summary(self, slug):
-        self._send(200, self.store.summary(slug))
+        self._send(200, self.store.summary(slug, stale_days=self.query.get("stale_days")))
 
     @route("GET", f"/api/v1/projects/{SEG}/events")
     def project_events(self, slug):
