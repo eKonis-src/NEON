@@ -19,6 +19,14 @@ step ticket;        neon ticket create --title "Crash on save" --type bug --urge
 step search;        neon ticket list -q "saving" | grep -q '"score"'
 step similar;       echo "the app crashes when saving" | neon ticket similar --text - | grep -q '"matched_terms"'
 step suggest;      neon suggest-release --urgency P2 --type feature | grep -q '"1.1.0"'
+step dup-missing;   { neon ticket create --title "Dupe" --type bug --urgency P2 --status duplicate --duplicate-of SMK-99 2>&1 || true; } | grep -q 'HTTP 400: .*SMK-99 does not exist'
+step dup-backref;   neon ticket create --title "Crash when saving" --type bug --urgency P2 --status duplicate --duplicate-of smk-1 | grep -q '"duplicate_of": "SMK-1"'
+neon ticket history SMK-1 | grep -q 'SMK-2 marked as duplicate of this ticket'
+step link;          neon ticket link SMK-2 SMK-1 --kind relates | grep -q '"kind": "relates"'
+neon ticket show SMK-1 | grep -q '"duplicated_by"'
+{ neon ticket link SMK-1 SMK-2 --kind relates 2>&1 || true; } | grep -q 'HTTP 409'
+step unlink;        neon ticket unlink SMK-1 SMK-2 --kind relates >/dev/null
+neon ticket history SMK-1 | grep -q link_removed
 step close;         neon ticket update SMK-1 --status "done" --comment fixed | grep -q '"done"'
 step release;       neon release create 1.0.1 --title "Smoke fixes" | grep -q '"planned"'
 step ship-unknown;  { neon release ship 9.9.9 2>&1 || true; } | grep -q 'HTTP 404: release 9.9.9 not found'
