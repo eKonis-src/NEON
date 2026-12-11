@@ -2,10 +2,31 @@
 # End-to-end smoke test against a throwaway server. Used by CI and `make smoke`.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-WORK="$(mktemp -d)"; trap 'kill $PID 2>/dev/null || true; rm -rf "$WORK"' EXIT
+WORK="$(mktemp -d)"; trap 'kill $PID $HOOK_PID 2>/dev/null || true; rm -rf "$WORK"' EXIT
 export PYTHONPATH="$ROOT" NEON_DB="$WORK/neon.db" NEON_BACKUP_DIR="$WORK/backups" NEON_PORT="${NEON_PORT:-16399}"
 export NEON_TOKEN=smoke-token NEON_METRICS_TOKEN=smoke-metrics NEON_URL="http://127.0.0.1:$NEON_PORT" NEON_CONFIG="$WORK/none.json" NEON_ACTOR=smoke
 neon() { "$ROOT/bin/neon" "$@"; }
+
+# Webhook receiver on a free port: appends each POSTed body to hooks.jsonl.
+python3 - "$WORK" <<'PY' & HOOK_PID=$!
+import http.server, os, sys
+work = sys.argv[1]
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        with open(os.path.join(work, "hooks.jsonl"), "ab") as f:
+            f.write(body + b"\n")
+        self.send_response(200); self.send_header("Content-Length", "0"); self.end_headers()
+srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+with open(os.path.join(work, "hook.port.tmp"), "w") as f:
+    f.write(str(srv.server_address[1]))
+os.rename(os.path.join(work, "hook.port.tmp"), os.path.join(work, "hook.port"))
+srv.serve_forever()
+PY
+for _ in $(seq 1 50); do [[ -s "$WORK/hook.port" ]] && break; sleep 0.1; done
+HOOK_PORT="$(cat "$WORK/hook.port")"; export NEON_WEBHOOK_URLS="http://127.0.0.1:$HOOK_PORT/hook"
+hooked() { for _ in $(seq 1 50); do grep -q "$1" "$WORK/hooks.jsonl" 2>/dev/null && return 0; sleep 0.1; done; return 1; }
 
 python3 -m neon.server >"$WORK/server.log" 2>&1 & PID=$!
 for _ in $(seq 1 50); do curl -fsS "$NEON_URL/healthz" >/dev/null 2>&1 && break; sleep 0.1; done
@@ -16,6 +37,7 @@ step auth;          [[ $(curl -s -o /dev/null -w '%{http_code}' "$NEON_URL/api/v
 step project;       neon project create smoke --prefix SMK --version 1.0.0 --brief "smoke test" >/dev/null
 export NEON_PROJECT=smoke
 step ticket;        neon ticket create --title "Crash on save" --type bug --urgency P1 --release 1.0.1 | grep -q SMK-1
+step webhook;       hooked 'P1 bug SMK-1: Crash on save'
 step search;        neon ticket list -q "saving" | grep -q '"score"'
 step similar;       echo "the app crashes when saving" | neon ticket similar --text - | grep -q '"matched_terms"'
 step suggest;      neon suggest-release --urgency P2 --type feature | grep -q '"1.1.0"'
@@ -46,6 +68,7 @@ step resolution;    neon patchnotes --version 1.0.1 --with-resolution | grep -q 
 step attention;     neon ticket create --title "Unplanned" --type bug --urgency P2 >/dev/null
                     neon summary --stale-days 30 | grep -q '"no_release": 1'
 step attention-bad; [[ $(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $NEON_TOKEN" "$NEON_URL/api/v1/projects/smoke/summary?stale_days=0") == 400 ]]
+step webhook-ship;  hooked 'smoke 1.0.1 shipped'
 step updates;       neon updates --since 1h | grep -q release_shipped
 step token-create;  BOT=$(neon token create smoke-bot | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
 step token-actor;   NEON_TOKEN=$BOT neon ticket comment SMK-1 "via token" >/dev/null
@@ -59,4 +82,5 @@ step verify-backup; BK=("$NEON_BACKUP_DIR"/neon-*.db.gz); python3 -m neon.backup
 step probe;         python3 -m neon.health --url "$NEON_URL" >/dev/null
 step metrics-auth;  [[ $(curl -s -o /dev/null -w '%{http_code}' "$NEON_URL/metrics") == 401 ]]
 step metrics;       curl -fsS -H "Authorization: Bearer $NEON_METRICS_TOKEN" "$NEON_URL/metrics" | grep -q 'neon_tickets{project="smoke"'
+step webhook-metrics; curl -fsS -H "Authorization: Bearer $NEON_METRICS_TOKEN" "$NEON_URL/metrics" | grep -q 'neon_webhooks_total{result="delivered"} 3'   # P1 create, ship, reship
 echo "smoke OK"

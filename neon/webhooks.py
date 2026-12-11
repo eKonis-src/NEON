@@ -1,0 +1,181 @@
+"""Outbound webhooks: POST a JSON notification for urgent tickets and shipped releases.
+
+A `WebhookDispatcher` is registered as a Store listener, so it only ever sees committed writes.
+Deliveries go through a bounded in-memory queue drained by one daemon thread: the request that
+caused the event never waits on the network. When the queue is full the notification is dropped
+and logged. Failed deliveries are retried with backoff, then logged and counted.
+
+Payload (Slack incoming webhooks read `text`; other receivers can use the structured `neon` object):
+
+    {"text": ":rotating_light: P0 bug NEON-12: Title (project neon) — target 0.2.1",
+     "neon": {"event": "ticket_created", "project": "neon", "actor": "...", "ts": "...",
+              "ticket": {"key", "title", "type", "urgency", "status", "target_release"}}}
+"""
+from __future__ import annotations
+
+import json
+import logging
+import queue
+import threading
+import time
+import urllib.error
+import urllib.request
+from typing import Callable, Sequence
+from urllib.parse import urlparse
+
+from . import __version__
+
+log = logging.getLogger("neon.webhooks")
+
+URGENCY_RANK = {"P0": 0, "P1": 1, "P2": 2, "P3": 3}
+URGENCY_EMOJI = {"P0": ":rotating_light:", "P1": ":warning:", "P2": ":large_blue_circle:", "P3": ":white_circle:"}
+DEFAULT_BACKOFF = (0.5, 2.0, 5.0)
+_STOP = object()
+
+
+def redact(url: str) -> str:
+    """Webhook URLs usually embed a secret (Slack puts it in the path): log only scheme and host."""
+    p = urlparse(url)
+    return f"{p.scheme}://{p.hostname or ''}{f':{p.port}' if p.port else ''}/…"
+
+
+def at_or_above(urgency: str | None, minimum: str) -> bool:
+    return urgency in URGENCY_RANK and URGENCY_RANK[urgency] <= URGENCY_RANK[minimum]
+
+
+def should_send(event: dict, min_urgency: str) -> bool:
+    kind = event.get("kind")
+    if kind == "release_shipped":
+        return True
+    ticket = event.get("ticket") or {}
+    if kind == "ticket_created":
+        return at_or_above(ticket.get("urgency"), min_urgency)
+    if kind == "ticket_urgency_changed":
+        # only a raise *into* the threshold: P2 -> P1 notifies, P0 -> P1 or P1 -> P0 does not
+        return at_or_above(ticket.get("urgency"), min_urgency) and \
+            not at_or_above(event.get("previous_urgency"), min_urgency)
+    return False
+
+
+def format_text(event: dict) -> str:
+    kind, project = event.get("kind"), event.get("project")
+    if kind == "release_shipped":
+        rel = event.get("release") or {}
+        title = f" — {rel['title']}" if rel.get("title") else ""
+        return f":rocket: {project} {rel.get('version')} shipped{title}"
+    t = event.get("ticket") or {}
+    target = f" — target {t['target_release']}" if t.get("target_release") else ""
+    emoji = URGENCY_EMOJI.get(t.get("urgency"), "")
+    if kind == "ticket_urgency_changed":
+        return (f"{emoji} {t.get('key')} raised {event.get('previous_urgency')} → {t.get('urgency')}:"
+                f" {t.get('title')} ({t.get('type')}, project {project}){target}")
+    return f"{emoji} {t.get('urgency')} {t.get('type')} {t.get('key')}: {t.get('title')} (project {project}){target}"
+
+
+def build_payload(event: dict) -> dict:
+    neon = {"event": event.get("kind"), "project": event.get("project"),
+            "actor": event.get("actor"), "ts": event.get("ts")}
+    for k in ("ticket", "previous_urgency", "release"):
+        if k in event:
+            neon[k] = event[k]
+    return {"text": format_text(event), "neon": neon}
+
+
+class WebhookDispatcher:
+    """Store listener that POSTs matching events to every configured URL from a background thread."""
+
+    def __init__(self, urls: Sequence[str], min_urgency: str = "P1", timeout: float = 5.0,
+                 queue_size: int = 1000, backoff: Sequence[float] = DEFAULT_BACKOFF,
+                 sleep: Callable[[float], None] = time.sleep):
+        self.urls = tuple(urls)
+        self.min_urgency = min_urgency
+        self.timeout = timeout
+        self.backoff = tuple(backoff)  # one delay per retry: len(backoff) retries after the first attempt
+        self._sleep = sleep
+        self._queue: queue.Queue = queue.Queue(maxsize=queue_size)
+        self._lock = threading.Lock()
+        self.counters = {"delivered": 0, "failed": 0, "dropped": 0}
+        self._thread: threading.Thread | None = None
+
+    # ------------------------------------------------------------- producer side (request threads)
+    def __call__(self, event: dict) -> None:
+        if not should_send(event, self.min_urgency):
+            return
+        payload = build_payload(event)
+        for url in self.urls:
+            try:
+                self._queue.put_nowait((url, payload))
+            except queue.Full:
+                self._count("dropped")
+                log.warning("webhook queue full (%d), dropping %s for %s",
+                            self._queue.maxsize, payload["neon"]["event"], redact(url))
+
+    # ------------------------------------------------------------- worker
+    def start(self) -> "WebhookDispatcher":
+        if self._thread is None:
+            self._thread = threading.Thread(target=self._run, daemon=True, name="webhooks")
+            self._thread.start()
+        return self
+
+    def stop(self, timeout: float = 2.0) -> None:
+        """Ask the worker to finish what is queued, waiting at most `timeout` seconds."""
+        if self._thread is None:
+            return
+        try:
+            self._queue.put(_STOP, timeout=timeout)
+        except queue.Full:
+            pass
+        self._thread.join(timeout)
+        self._thread = None
+
+    def flush(self, timeout: float = 5.0) -> bool:
+        """Wait until every queued delivery has finished (tests, shutdown). True if the queue drained."""
+        deadline = time.monotonic() + timeout
+        while self._queue.unfinished_tasks:
+            if time.monotonic() > deadline:
+                return False
+            time.sleep(0.01)
+        return True
+
+    def stats(self) -> dict:
+        with self._lock:
+            return {**self.counters, "queued": self._queue.qsize()}
+
+    def _count(self, name: str) -> None:
+        with self._lock:
+            self.counters[name] += 1
+
+    def _run(self) -> None:
+        while True:
+            item = self._queue.get()
+            try:
+                if item is _STOP:
+                    return
+                self._deliver(*item)
+            except Exception:  # noqa: BLE001 - the worker must survive anything
+                log.exception("webhook worker error")
+            finally:
+                self._queue.task_done()
+
+    def _deliver(self, url: str, payload: dict) -> None:
+        data = json.dumps(payload, ensure_ascii=False).encode()
+        event = payload["neon"]["event"]
+        error = ""
+        for attempt in range(len(self.backoff) + 1):
+            if attempt:
+                self._sleep(self.backoff[attempt - 1])
+            req = urllib.request.Request(url, data=data, method="POST", headers={
+                "Content-Type": "application/json; charset=utf-8", "User-Agent": f"neon/{__version__}"})
+            try:
+                with urllib.request.urlopen(req, timeout=self.timeout) as resp:  # noqa: S310 - http(s) only, checked in config
+                    resp.read()
+                self._count("delivered")
+                return
+            except urllib.error.HTTPError as e:
+                error = f"HTTP {e.code}"
+                if e.code < 500 and e.code != 429:
+                    break  # the receiver rejected the payload; retrying will not help
+            except (urllib.error.URLError, OSError, ValueError) as e:
+                error = str(getattr(e, "reason", e))
+        self._count("failed")
+        log.warning("webhook %s to %s failed after %d attempt(s): %s", event, redact(url), attempt + 1, error)

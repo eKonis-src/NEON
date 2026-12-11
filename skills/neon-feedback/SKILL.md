@@ -113,6 +113,8 @@ add a few lowercase `tags`.
 Rules of thumb: `security` is never below P1 unless clearly theoretical. One angry user is
 not P0 by itself; many users or money/data at risk can be. If the brief says a goal is central
 (e.g. "onboarding conversion is our #1 metric"), bump items that hit it by one level.
+The server may post P0/P1 tickets (and urgency raised into P0/P1) to a chat webhook that can
+wake people up, so don't inflate urgency.
 
 ## 6. Suggest the release
 
