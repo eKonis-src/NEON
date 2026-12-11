@@ -45,6 +45,11 @@ RESERVED_TOKEN_NAMES = ("admin", "anonymous")  # identities the server derives i
 TOKEN_PREFIX = "neon_"
 LAST_USED_RESOLUTION = timedelta(minutes=1)
 BACKLOG = "backlog"
+# Attention kinds, in sort order (after urgency). See Store.summary.
+ATTENTION_KINDS = ("urgent_not_started", "urgent_unassigned", "stale_blocked",
+                   "released_target", "no_release", "cancelled_target")
+ATTENTION_LIMIT = 50
+DEFAULT_STALE_DAYS = 7
 
 # Full-text search (NEON-11). bm25 column weights follow the tickets_fts column order:
 # title, description, raw_feedback, component, tags.
@@ -965,7 +970,17 @@ class Store:
         return [dict(r) for r in rows][::-1]
 
     # ------------------------------------------------------------------ reporting
-    def summary(self, slug: str) -> dict:
+    def summary(self, slug: str, *, stale_days: int | str | None = None) -> dict:
+        if stale_days is None or stale_days == "":
+            stale_days = DEFAULT_STALE_DAYS
+        try:
+            if isinstance(stale_days, bool):
+                raise ValueError
+            stale_days = int(stale_days)
+        except (TypeError, ValueError):
+            raise Invalid("'stale_days' must be an integer between 1 and 365") from None
+        if not 1 <= stale_days <= 365:
+            raise Invalid("'stale_days' must be an integer between 1 and 365")
         conn = self.read()
         project = self._project_row(conn, slug)
         pid = project["id"]
@@ -993,6 +1008,7 @@ class Store:
             f" WHERE project_id=? AND {active_in} AND report_count>1"
             " ORDER BY report_count DESC, updated_at DESC LIMIT 5",
             (pid, *ACTIVE_STATUSES))]
+        attention, attention_counts = self._attention(conn, pid, stale_days)
         return {
             "project": _row(project),
             "tickets_by_status": by_status,
@@ -1002,9 +1018,61 @@ class Store:
             "active_by_release": dict(sorted(by_release.items(), key=lambda kv: _semver_key(kv[0]))),
             "urgent_tickets": critical,
             "most_reported": most_reported,
+            "attention": attention,
+            "attention_counts": attention_counts,
+            "stale_days": stale_days,
             "open_releases": self.list_releases(slug, status="planned,in_progress"),
             "urgency_scale": URGENCY_LABELS,
         }
+
+    def _attention(self, conn: sqlite3.Connection, pid: int, stale_days: int) -> tuple[list[dict], dict]:
+        """Active tickets that need a human look, one item per (kind, ticket)."""
+        now = datetime.now(timezone.utc)
+        rows = conn.execute(
+            "SELECT t.id, t.key, t.title, t.urgency, t.status, t.target_release, t.assignee, t.updated_at,"
+            " r.status AS release_status, r.released_at"
+            " FROM tickets t LEFT JOIN releases r ON r.project_id=t.project_id AND r.version=t.target_release"
+            f" WHERE t.project_id=? AND t.status IN ({','.join('?' * len(ACTIVE_STATUSES))})",
+            (pid, *ACTIVE_STATUSES)).fetchall()
+        items = []
+        for t in rows:
+            urgent = t["urgency"] in ("P0", "P1")
+            found = []
+            if urgent and t["status"] == "open":
+                found.append(("urgent_not_started", f"{t['urgency']} still open, work not started"))
+            if urgent and not t["assignee"]:
+                found.append(("urgent_unassigned", f"{t['urgency']} {t['status']} with no assignee"))
+            if t["status"] == "blocked":
+                try:
+                    since = datetime.fromisoformat(t["updated_at"].replace("Z", "+00:00"))
+                except (AttributeError, ValueError):
+                    since = None
+                if since is not None:
+                    if since.tzinfo is None:
+                        since = since.replace(tzinfo=timezone.utc)
+                    age = now - since
+                    if age > timedelta(days=stale_days):
+                        days = age.days
+                        found.append(("stale_blocked", f"blocked for {days} day{'s' if days != 1 else ''}"))
+            if t["target_release"] is None:
+                found.append(("no_release", "no target release set"))
+            elif t["release_status"] == "released":
+                when = f" on {t['released_at'][:10]}" if t["released_at"] else ""
+                found.append(("released_target", f"targets {t['target_release']}, already released{when}"))
+            elif t["release_status"] == "cancelled":
+                found.append(("cancelled_target", f"targets {t['target_release']}, which was cancelled"))
+            for kind, detail in found:
+                items.append({"kind": kind, "key": t["key"], "title": t["title"], "urgency": t["urgency"],
+                              "status": t["status"], "target_release": t["target_release"],
+                              "detail": detail, "_id": t["id"]})
+        counts = {k: 0 for k in ATTENTION_KINDS}
+        for it in items:
+            counts[it["kind"]] += 1
+        order = {k: i for i, k in enumerate(ATTENTION_KINDS)}
+        items.sort(key=lambda it: (it["urgency"], order[it["kind"]], it["_id"]))
+        for it in items:
+            del it["_id"]
+        return items[:ATTENTION_LIMIT], counts
 
     def patchnotes(self, slug: str, *, version: str | None = None, since: str | None = None,
                    include_chores: bool = False, draft: bool = False, with_resolution: bool = False,

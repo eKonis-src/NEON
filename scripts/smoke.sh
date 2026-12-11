@@ -43,6 +43,9 @@ step reopen;        neon release update 1.0.1 --status planned --reopen | grep -
 step reship;        neon release ship 1.0.1 | grep -q '"status": "released"'
 step patchnotes;    neon patchnotes --version 1.0.1 | grep -q 'Crash on save (SMK-1)$'
 step resolution;    neon patchnotes --version 1.0.1 --with-resolution | grep -q 'Crash on save (SMK-1) — Saving works again'
+step attention;     neon ticket create --title "Unplanned" --type bug --urgency P2 >/dev/null
+                    neon summary --stale-days 30 | grep -q '"no_release": 1'
+step attention-bad; [[ $(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $NEON_TOKEN" "$NEON_URL/api/v1/projects/smoke/summary?stale_days=0") == 400 ]]
 step updates;       neon updates --since 1h | grep -q release_shipped
 step token-create;  BOT=$(neon token create smoke-bot | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
 step token-actor;   NEON_TOKEN=$BOT neon ticket comment SMK-1 "via token" >/dev/null

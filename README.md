@@ -119,7 +119,8 @@ with a stated reason:
 ## CLI
 
 ```bash
-neon summary                                    # brief, state, version, counts, urgent + most reported tickets
+neon summary                                    # brief, state, version, counts, urgent + most reported tickets, attention items
+neon summary --stale-days 14                    # blocked tickets count as stale after 14 days (default 7)
 neon ticket list --status active --brief        # ongoing work (active = open,in_progress,blocked,in_review)
 neon ticket list --urgency P0,P1 -q "login"     # filter + search
 #   -q: full-text search, stemmed ("searching" finds "Search is slow"), all words must match, or an
@@ -169,7 +170,7 @@ per-actor token (unknown or revoked → 401). The audit-log actor is derived fro
 | `GET /metrics` | Prometheus text: ticket gauges, DB size, backup age, uptime. Open unless `NEON_METRICS_TOKEN` is set; then it needs `Authorization: Bearer` with that token (or the main token) |
 | `GET, POST /api/v1/projects` | list / create |
 | `GET, PATCH /api/v1/projects/{slug}` | brief, state, version, name, repo_url |
-| `GET /api/v1/projects/{slug}/summary` | dashboard; `most_reported` = top 5 active tickets with `report_count` > 1 |
+| `GET /api/v1/projects/{slug}/summary?stale_days=7` | dashboard, plus `attention` (≤50 items `{kind, key, title, urgency, status, target_release, detail}`, sorted by urgency then kind) and `attention_counts` per kind (uncapped). Kinds: `urgent_not_started` (P0/P1 still open), `urgent_unassigned` (active P0/P1, no assignee), `stale_blocked` (blocked, no update for more than `stale_days`, 1–365, default 7), `released_target` / `cancelled_target` (active, targeting a released / cancelled release), `no_release` (active, no target release; `backlog` counts as scheduled). Closed tickets never appear; `most_reported` = top 5 active tickets with `report_count` > 1 |
 | `GET /api/v1/projects/{slug}/events?since=` | activity feed |
 | `GET /api/v1/projects/{slug}/suggest-release?urgency=&type=` | release suggestion |
 | `GET /api/v1/projects/{slug}/patchnotes?version=\|since=&format=md\|json&include_chores=1&draft=1&with_resolution=1` | patch notes; `draft=1` (needs `version`) previews all non-wontfix/duplicate tickets of the version with their status; `with_resolution=1` appends ` — <resolution_note>` to Markdown lines that have one. JSON items include `fixed_in` and `resolution_note` |
