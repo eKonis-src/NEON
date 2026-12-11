@@ -312,6 +312,10 @@ class Handler(BaseHTTPRequestHandler):
     def ticket_unlink(self, key):
         self._send(200, self.store.remove_link(key, self._json_body(), self.actor))
 
+    @route("POST", f"/api/v1/tickets/{SEG}/reports")
+    def ticket_report(self, key):
+        self._send(201, self.store.add_report(key, self._json_body(), self.actor))
+
     @route("GET", f"/api/v1/tickets/{SEG}/events")
     def ticket_events(self, key):
         self._send(200, self.store.events(key=key, since=self.query.get("since"), limit=self.query.get("limit")))

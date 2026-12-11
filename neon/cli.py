@@ -184,6 +184,11 @@ def build_parser() -> argparse.ArgumentParser:
         lk.add_argument("to")
         lk.add_argument("--kind", required=True, choices=["relates", "blocks", "regression_of", "duplicate_of"],
                         help="KEY blocks TO / KEY regression_of TO / KEY duplicate_of TO / relates (symmetric)")
+    rp = t.add_parser("report", help="record another report of the issue a ticket covers (bumps report_count)")
+    rp.add_argument("key")
+    rp.add_argument("--feedback", required=True, help="the new report, verbatim ('-' for stdin)")
+    rp.add_argument("--source", help="where it came from (slack, email, user-call...)")
+    rp.add_argument("--reporter")
     ls = t.add_parser("list")
     ls.add_argument("--status", help="comma list; 'active' = open,in_progress,blocked,in_review; 'closed'")
     ls.add_argument("--urgency", help="comma list, e.g. P0,P1")
@@ -195,7 +200,8 @@ def build_parser() -> argparse.ArgumentParser:
     ls.add_argument("-q", "--query", help="full-text search (stemmed, all words must match) or exact ticket key;"
                     " sorted by relevance unless --sort is given")
     ls.add_argument("--since", help="updated since: 24h, 7d, ISO date")
-    ls.add_argument("--sort", choices=["relevance", "urgency", "updated", "created"])
+    ls.add_argument("--sort", choices=["relevance", "urgency", "updated", "created", "reports"],
+                    help="relevance (default with -q) / reports = most reported first")
     ls.add_argument("--limit", type=int)
     ls.add_argument("--brief", action="store_true", help="compact one-line-per-ticket output")
     sm = t.add_parser("similar", help="tickets most similar to a piece of text (dedupe), ranked by relevance")
@@ -315,13 +321,17 @@ def run(argv=None) -> object:
         if action in ("link", "unlink"):
             path = f"/api/v1/tickets/{_q(args.key)}/links" + ("/remove" if action == "unlink" else "")
             return c.request("POST", path, {"to": args.to, "kind": args.kind})
+        if action == "report":
+            body = _payload(args, {"source": "source", "reporter": "reporter"})
+            body["feedback"] = _read_text(None, args.feedback) if args.feedback == "-" else args.feedback
+            return c.request("POST", f"/api/v1/tickets/{_q(args.key)}/reports", body)
         tickets = c.request("GET", f"/api/v1/projects/{need_project()}/tickets", query={
             "status": args.status, "urgency": args.urgency, "type": args.type, "release": args.release,
             "component": args.component, "assignee": args.assignee, "tag": args.tag, "q": args.query,
             "updated_since": parse_since(args.since), "sort": args.sort, "limit": args.limit})
         if args.brief:
-            return [{k: t[k] for k in ("key", "urgency", "type", "status", "target_release", "title", "updated_at",
-                                       "score") if k in t}
+            return [{k: t[k] for k in ("key", "urgency", "type", "status", "target_release", "report_count",
+                                       "title", "updated_at", "score") if k in t}
                     for t in tickets]
         return tickets
     if cmd == "updates":
