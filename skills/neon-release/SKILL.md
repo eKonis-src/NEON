@@ -24,13 +24,18 @@ it counts toward patch notes once its status is `done`.
    targeting the version whatever its status (except wontfix/duplicate), marks each line with
    its status (e.g. `[open]`), and reports `done_count` / `not_done_count`. `--draft` needs
    `--version`. Never present not-done items as shipped — flag them or leave them out.
+   Each JSON item also has `fixed_in` (commit/PR) and `resolution_note` (a one-line,
+   user-facing description of the outcome, written when the ticket was closed). Add
+   `--with-resolution` to the Markdown baseline to append ` — <resolution_note>` to each line
+   that has one (combines with `--draft`).
 2. Also read `neon -p X summary` (brief + state) so the tone matches the product and audience.
 3. Rewrite for the audience the user asked for (default: end users):
    - **User-facing notes**: lead with the 1–3 most valuable changes in a short intro, then
      grouped bullets in plain language describing the benefit ("Login no longer fails on
-     Safari"), not the implementation. Drop internal-only items. Keep ticket keys only if the
-     user wants them.
-   - **Internal changelog**: keep every item with keys, components and anything risky
+     Safari"), not the implementation. Prefer the ticket's `resolution_note` over its title
+     when present: it was written for users. Drop internal-only items. Keep ticket keys only if
+     the user wants them.
+   - **Internal changelog**: keep every item with keys, components, `fixed_in` and anything risky
      (migrations, config changes, breaking behaviour) called out under **Upgrade notes**.
    - **Announcement** (blog/Slack/email): 1 headline, short paragraph, 3–5 highlights.
    Never invent changes that aren't backed by a ticket. If the release has zero done
