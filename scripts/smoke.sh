@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="$(mktemp -d)"; trap 'kill $PID 2>/dev/null || true; rm -rf "$WORK"' EXIT
 export PYTHONPATH="$ROOT" NEON_DB="$WORK/neon.db" NEON_BACKUP_DIR="$WORK/backups" NEON_PORT="${NEON_PORT:-16399}"
-export NEON_TOKEN=smoke-token NEON_URL="http://127.0.0.1:$NEON_PORT" NEON_CONFIG="$WORK/none.json" NEON_ACTOR=smoke
+export NEON_TOKEN=smoke-token NEON_METRICS_TOKEN=smoke-metrics NEON_URL="http://127.0.0.1:$NEON_PORT" NEON_CONFIG="$WORK/none.json" NEON_ACTOR=smoke
 neon() { "$ROOT/bin/neon" "$@"; }
 
 python3 -m neon.server >"$WORK/server.log" 2>&1 & PID=$!
@@ -27,5 +27,6 @@ step backup;        python3 -m neon.backup run | grep -q sha256
 step readiness;     neon health | grep -q '"status": "ok"'
 step verify-backup; BK=("$NEON_BACKUP_DIR"/neon-*.db.gz); python3 -m neon.backup verify "${BK[0]}" | grep -q '"ok": true'
 step probe;         python3 -m neon.health --url "$NEON_URL" >/dev/null
-step metrics;       curl -fsS "$NEON_URL/metrics" | grep -q 'neon_tickets{project="smoke"'
+step metrics-auth;  [[ $(curl -s -o /dev/null -w '%{http_code}' "$NEON_URL/metrics") == 401 ]]
+step metrics;       curl -fsS -H "Authorization: Bearer $NEON_METRICS_TOKEN" "$NEON_URL/metrics" | grep -q 'neon_tickets{project="smoke"'
 echo "smoke OK"

@@ -107,7 +107,7 @@ change in the audit log.
 |---|---|
 | `GET /healthz` | liveness (process up), no auth |
 | `GET /readyz` | readiness: DB reachable and writable, schema current, disk space, backup age. `ok` / `degraded` → 200, `fail` → 503 |
-| `GET /metrics` | Prometheus text: ticket gauges, DB size, backup age, uptime |
+| `GET /metrics` | Prometheus text: ticket gauges, DB size, backup age, uptime. Open unless `NEON_METRICS_TOKEN` is set; then it needs `Authorization: Bearer` with that token (or the main token) |
 | `GET, POST /api/v1/projects` | list / create |
 | `GET, PATCH /api/v1/projects/{slug}` | brief, state, version, name, repo_url |
 | `GET /api/v1/projects/{slug}/summary` | dashboard |
@@ -132,6 +132,24 @@ make status          # service + timers
 neon health          # readiness JSON
 journalctl -u 'neon*' -f
 curl -s localhost:6366/metrics
+```
+
+**Metrics access.** `/metrics` is unauthenticated by default (for backward compatibility) and
+shows project slugs and ticket counts. Set `NEON_METRICS_TOKEN` in `/etc/neon/neon.env` to
+require `Authorization: Bearer <metrics token>` on it (the main `NEON_TOKEN` is accepted too);
+other requests get 401. Give the metrics token to your Prometheus scraper
+(`authorization: { credentials: ... }` in the scrape config) instead of the API token.
+`/healthz` and `/readyz` stay open for probes.
+
+```bash
+curl -s -H "Authorization: Bearer $NEON_METRICS_TOKEN" localhost:6366/metrics
+```
+
+When you expose NEON through a reverse proxy, block `/metrics` there as well and scrape it on
+localhost (or over your private network) only. For nginx:
+
+```nginx
+location = /metrics { deny all; }
 ```
 
 **Backups.** `neon-backup.timer` runs every 6h (and catches up after downtime). Each backup is
