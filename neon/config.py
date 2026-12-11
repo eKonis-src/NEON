@@ -54,7 +54,9 @@ class Config:
     webhook_timeout: float = 5.0
 
     @classmethod
-    def from_env(cls, env=os.environ) -> "Config":
+    def from_env(cls, env=os.environ, *, webhooks: bool = True) -> "Config":
+        """webhooks=False skips (and never fails on) the NEON_WEBHOOK_* settings: used by the backup
+        job, which must keep running even if the webhook configuration has a typo."""
         return cls(
             host=env.get("NEON_HOST", "127.0.0.1"),
             port=int(env.get("NEON_PORT", "6366")),
@@ -64,7 +66,7 @@ class Config:
             backup_max_age_hours=float(env.get("NEON_BACKUP_MAX_AGE_HOURS", "13")),
             min_free_mb=int(env.get("NEON_MIN_FREE_MB", "200")),
             max_body_bytes=int(env.get("NEON_MAX_BODY_BYTES", str(1024 * 1024))),
-            webhook_urls=parse_webhook_urls(env.get("NEON_WEBHOOK_URLS")),
-            webhook_min_urgency=parse_webhook_min_urgency(env.get("NEON_WEBHOOK_MIN_URGENCY")),
-            webhook_timeout=parse_webhook_timeout(env.get("NEON_WEBHOOK_TIMEOUT")),
+            webhook_urls=parse_webhook_urls(env.get("NEON_WEBHOOK_URLS")) if webhooks else (),
+            webhook_min_urgency=parse_webhook_min_urgency(env.get("NEON_WEBHOOK_MIN_URGENCY")) if webhooks else "P1",
+            webhook_timeout=parse_webhook_timeout(env.get("NEON_WEBHOOK_TIMEOUT")) if webhooks else 5.0,
         )

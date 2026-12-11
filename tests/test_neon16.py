@@ -281,3 +281,13 @@ class TestHTTPWebhooks(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestBackupIgnoresWebhookConfig(unittest.TestCase):
+    def test_bad_webhook_config_does_not_break_backup_config(self):
+        from neon.config import Config
+        env = {"NEON_WEBHOOK_URLS": "ftp://nope", "NEON_WEBHOOK_TIMEOUT": "x", "NEON_DB": "/tmp/x.db"}
+        with self.assertRaises(ValueError):
+            Config.from_env(env)
+        cfg = Config.from_env(env, webhooks=False)
+        self.assertEqual((cfg.db_path, cfg.webhook_urls), ("/tmp/x.db", ()))
