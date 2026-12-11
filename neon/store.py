@@ -42,6 +42,42 @@ TOKEN_PREFIX = "neon_"
 LAST_USED_RESOLUTION = timedelta(minutes=1)
 BACKLOG = "backlog"
 
+# Full-text search (NEON-11). bm25 column weights follow the tickets_fts column order:
+# title, description, raw_feedback, component, tags.
+FTS_WEIGHTS = (5.0, 1.0, 1.0, 2.0, 2.0)
+FTS_RANK = "bm25(tickets_fts, " + ", ".join(str(w) for w in FTS_WEIGHTS) + ")"
+STOPWORDS = frozenset("""
+    a about above after again against all also am an and any are as at be because been before being
+    below between both but by can cannot could did do does doing down during each few for from further
+    get gets got had has have having he her here hers him his how i if in into is it its itself just
+    me more most my no nor not now of off on once only or other our ours out over own same she should
+    so some such than that the their theirs them then there these they this those through to too under
+    until up very was we were what when where which while who whom why will with would you your yours
+    yourself yet still really please thanks thank hi hello
+""".split())
+_TOKEN_RE = re.compile(r"[^\W_]+")
+
+
+def _fts_phrase(term: str) -> str:
+    """Quote free text as one FTS5 phrase so it can never be parsed as query syntax."""
+    return '"' + term.replace('"', '""') + '"'
+
+
+def _significant_terms(text: str, cap: int = 64) -> list[str]:
+    """Lower-cased word tokens of `text`, minus stopwords and 1-2 character tokens, deduplicated."""
+    out: list[str] = []
+    for tok in _TOKEN_RE.findall(text.lower()):
+        if len(tok) > 2 and tok not in STOPWORDS and tok not in out:
+            out.append(tok)
+            if len(out) >= cap:
+                break
+    return out
+
+
+def _sig(x: float) -> float:
+    """Round to 4 significant digits (bm25 values can be tiny on small corpora; don't round them to 0)."""
+    return float(f"{x:.4g}")
+
 PATCHNOTE_SECTIONS = [
     ("security", "Security"),
     ("feature", "New features"),
@@ -581,26 +617,84 @@ class Store:
         if filters.get("updated_since"):
             where.append("t.updated_at>=?")
             args.append(filters["updated_since"])
-        if filters.get("q"):
-            for word in str(filters["q"]).split()[:10]:
-                where.append("(t.title LIKE ? ESCAPE '\\' OR t.description LIKE ? ESCAPE '\\'"
-                             " OR t.raw_feedback LIKE ? ESCAPE '\\' OR t.key=?)")
-                like = "%" + word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-                args += [like, like, like, word.upper()]
-        order = {"updated": "t.updated_at DESC", "created": "t.created_at DESC",
-                 "urgency": "t.urgency ASC, t.updated_at DESC"}.get(filters.get("sort") or "urgency")
+        words = str(filters.get("q") or "").split()[:10]
+        for word in words:
+            # every word must match the FTS index (stemmed; quoted, so never query syntax) or be the exact key
+            where.append("(t.id IN (SELECT rowid FROM tickets_fts WHERE tickets_fts MATCH ?) OR t.key=?)")
+            args += [_fts_phrase(word), word.upper()]
+        select, join, join_args, order_args = "", "", [], []
+        if words:
+            select = ", f.fts_rank AS fts_rank"
+            join = (f" LEFT JOIN (SELECT rowid AS fts_id, {FTS_RANK} AS fts_rank FROM tickets_fts"
+                    f" WHERE tickets_fts MATCH ?) f ON f.fts_id=t.id")
+            join_args = [" OR ".join(_fts_phrase(w) for w in words)]
+        sort = filters.get("sort") or ("relevance" if words else "urgency")
+        if sort == "relevance" and words:  # exact key matches first, then bm25 (lower is better)
+            order = (f"CASE WHEN t.key IN ({','.join('?' * len(words))}) THEN 0 ELSE 1 END,"
+                     " COALESCE(f.fts_rank, 0) ASC, t.urgency ASC, t.updated_at DESC")
+            order_args = [w.upper() for w in words]
+        else:
+            order = {"updated": "t.updated_at DESC", "created": "t.created_at DESC",
+                     "urgency": "t.urgency ASC, t.updated_at DESC",
+                     "relevance": "t.urgency ASC, t.updated_at DESC"}.get(sort)
         if order is None:
-            raise Invalid("'sort' must be one of: urgency, updated, created")
+            raise Invalid("'sort' must be one of: relevance, urgency, updated, created")
         try:
             limit = max(1, min(int(filters.get("limit") or 100), 1000))
         except ValueError:
             raise Invalid("'limit' must be an integer") from None
         rows = conn.execute(
-            f"SELECT t.*, p.slug AS project FROM tickets t JOIN projects p ON p.id=t.project_id"
+            f"SELECT t.*, p.slug AS project{select} FROM tickets t JOIN projects p ON p.id=t.project_id{join}"
             f" WHERE {' AND '.join(where)} ORDER BY {order} LIMIT ?",
-            (*args, limit),
+            (*join_args, *args, *order_args, limit),
         ).fetchall()
-        return [_row(r) for r in rows]
+        tickets = [_row(r) for r in rows]
+        if words:
+            for t in tickets:  # expose bm25 as higher-is-better; 0 for tickets matched only by key
+                rank = t.pop("fts_rank")
+                t["score"] = _sig(-rank) if rank is not None else 0.0
+        return tickets
+
+    def similar_tickets(self, slug: str, text: str | None, *, status: str | None = "active",
+                        limit: int | str | None = 5) -> list[dict]:
+        """Tickets most similar to free `text`: bm25 over its significant terms with OR semantics."""
+        if not isinstance(text, str) or not text.strip():
+            raise Invalid("'text' is required")
+        statuses = {"active": ACTIVE_STATUSES, "closed": CLOSED_STATUSES, "all": STATUSES}.get(status or "active")
+        if statuses is None:
+            raise Invalid("'status' must be one of: active, closed, all")
+        try:
+            limit = max(1, min(int(limit or 5), 50))
+        except ValueError:
+            raise Invalid("'limit' must be an integer") from None
+        conn = self.read()
+        project = self._project_row(conn, slug)
+        terms = _significant_terms(text)
+        if not terms:
+            return []
+        rows = conn.execute(
+            f"SELECT t.id, t.key, t.title, t.status, t.urgency, t.type, t.target_release, f.fts_rank"
+            f" FROM (SELECT rowid AS fts_id, {FTS_RANK} AS fts_rank FROM tickets_fts WHERE tickets_fts MATCH ?) f"
+            f" JOIN tickets t ON t.id=f.fts_id"
+            f" WHERE t.project_id=? AND t.status IN ({','.join('?' * len(statuses))})"
+            f" ORDER BY f.fts_rank ASC, t.id DESC LIMIT ?",
+            (" OR ".join(_fts_phrase(term) for term in terms), project["id"], *statuses, limit),
+        ).fetchall()
+        if not rows:
+            return []
+        ids = [r["id"] for r in rows]
+        matched: dict[int, list[str]] = {i: [] for i in ids}
+        for term in terms:
+            for (rowid,) in conn.execute(
+                f"SELECT rowid FROM tickets_fts WHERE tickets_fts MATCH ? AND rowid IN ({','.join('?' * len(ids))})",
+                (_fts_phrase(term), *ids),
+            ):
+                matched[rowid].append(term)
+        best = max(-r["fts_rank"] for r in rows) or 1.0
+        return [{"key": r["key"], "title": r["title"], "status": r["status"], "urgency": r["urgency"],
+                 "type": r["type"], "target_release": r["target_release"],
+                 "score": _sig(max(-r["fts_rank"], 0.0) / best), "matched_terms": matched[r["id"]]}
+                for r in rows]
 
     def events(self, slug: str | None = None, *, key: str | None = None,
                since: str | None = None, limit: int | str | None = 200) -> list[dict]:
