@@ -30,11 +30,15 @@ neon ticket history SMK-1 | grep -q link_removed
 step report;       neon ticket report SMK-1 --feedback "Crashes for me too" --source email | grep -q '"report_count": 2'
 step most-reported; neon summary | grep -A3 '"most_reported"' | grep -q SMK-1
 step sort-reports;  neon ticket list --sort reports --brief | grep -q '"report_count": 2'
-step close;         neon ticket update SMK-1 --status "done" --comment fixed | grep -q '"done"'
+step close-warn;    neon ticket create --title "No release" --type bug --urgency P3 --status "done" 2>&1 >/dev/null \
+                      | grep -q 'warning: status is done but target_release is not set'
+step close;         neon ticket update SMK-1 --status "done" --fixed-in abc123 --resolution "Saving works again" \
+                      --comment fixed | grep -q '"warnings": \[\]'
 step release;       neon release create 1.0.1 --title "Smoke fixes" | grep -q '"planned"'
 step ship-unknown;  { neon release ship 9.9.9 2>&1 || true; } | grep -q 'HTTP 404: release 9.9.9 not found'
 step ship;          neon release ship 1.0.1 | grep -q '"project_version": "1.0.1"'
-step patchnotes;    neon patchnotes --version 1.0.1 | grep -q 'Crash on save (SMK-1)'
+step patchnotes;    neon patchnotes --version 1.0.1 | grep -q 'Crash on save (SMK-1)$'
+step resolution;    neon patchnotes --version 1.0.1 --with-resolution | grep -q 'Crash on save (SMK-1) — Saving works again'
 step updates;       neon updates --since 1h | grep -q release_shipped
 step token-create;  BOT=$(neon token create smoke-bot | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
 step token-actor;   NEON_TOKEN=$BOT neon ticket comment SMK-1 "via token" >/dev/null

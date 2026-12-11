@@ -151,6 +151,11 @@ MIGRATIONS: dict[int, str | list[str]] = {
     ALTER TABLE tickets ADD COLUMN report_count INTEGER NOT NULL DEFAULT 1;
     CREATE INDEX ix_tickets_project_reports ON tickets(project_id, report_count);
     """,
+    # NEON-14: how a ticket was resolved (commit SHA / PR URL, and a user-facing note).
+    6: """
+    ALTER TABLE tickets ADD COLUMN fixed_in TEXT;
+    ALTER TABLE tickets ADD COLUMN resolution_note TEXT;
+    """,
 }
 
 SCHEMA_VERSION = max(MIGRATIONS)
