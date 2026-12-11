@@ -4,7 +4,7 @@ import { html, mount } from '../html.js';
 import { plural } from '../format.js';
 import { filterBar, filterDefs, filtersToQuery, readFilters, FILTER_DIMS } from '../components/filters.js';
 import { sortPicker, parseSort } from '../components/sort.js';
-import { ticketTable } from '../components/ticket-table.js';
+import { bindTicketTable, ticketTable } from '../components/ticket-table.js';
 
 const DEFAULT_SORT = 'release,urgency';
 const SORT_KEYS = ['release', 'urgency', 'status', 'created', 'updated', 'type', 'reports'];
@@ -45,6 +45,7 @@ export default {
 
     const tableEl = ctx.el.querySelector('#t-table');
     const countEl = ctx.el.querySelector('#t-count');
+    bindTicketTable(tableEl);
     const sync = () => ctx.setQuery({ ...filtersToQuery(filters), ...(q ? { q } : {}), sort });
     let seq = 0;
 

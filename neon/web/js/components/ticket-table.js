@@ -1,7 +1,8 @@
 // Ticket table. When `groupBy` is a groupable key (release, urgency, status, type), tickets are
 // split under a heading per value — this is what makes a two-level ordering readable.
 //
-//   ticketTable({ tickets, project, groupBy: 'release', dateField: 'updated_at' })
+//   mount(el, ticketTable({ tickets, project, groupBy: 'release', dateField: 'updated_at' }));
+//   bindTicketTable(el);   // once per container: a click anywhere on a row opens its ticket
 
 import { html } from '../html.js';
 import { href } from '../router.js';
@@ -31,6 +32,22 @@ function row(t, project, dateField) {
       <td class="c-rel">${releaseTag(t.target_release)}</td>
       <td class="c-date"><time datetime="${t[dateField]}" title="${dateTime(t[dateField])}">${ago(t[dateField])}</time></td>
     </tr>`;
+}
+
+/**
+ * Make whole rows clickable. Done in JS, not with a stretched ::after on the link, because some
+ * browsers (Safari) don't let a table row contain an absolutely positioned overlay: it then
+ * covers the page and steals clicks. The title stays a real link for keyboard and new-tab use.
+ */
+export function bindTicketTable(el) {
+  el.addEventListener('click', (e) => {
+    if (e.defaultPrevented || e.button !== 0 || e.target.closest('a, button, input, select, summary')) return;
+    if (String(window.getSelection?.() || '')) return; // the user is selecting text, not opening
+    const link = e.target.closest('tr.trow')?.querySelector('a.tlink');
+    if (!link) return;
+    if (e.metaKey || e.ctrlKey) window.open(link.href, '_blank', 'noopener');
+    else location.hash = link.getAttribute('href');
+  });
 }
 
 export function ticketTable({ tickets, project, groupBy, dateField = 'updated_at', empty = 'No tickets match these filters.' }) {

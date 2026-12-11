@@ -98,11 +98,13 @@ Errors thrown by `render` are shown by app.js; a 401 shows the token screen. You
 ```js
 import { filterBar, filterDefs, readFilters, filtersToQuery } from '../components/filters.js';
 import { sortPicker } from '../components/sort.js';
-import { ticketTable } from '../components/ticket-table.js';
+import { ticketTable, bindTicketTable } from '../components/ticket-table.js';
 import { donut, bindDonut } from '../components/donut.js';
 import { typeTag, urgencyTag, statusTag, releaseTag } from '../components/badges.js';
 import { markdown } from '../components/markdown.js';
 ```
+
+Whole-row links: use `bindTicketTable(el)` (or the same click-handler pattern), never a stretched `::after` overlay on a link inside a table row: Safari lets it escape the row and cover the page.
 
 See `pages/tickets.js` (filters + sort + table) and `pages/dashboard.js` (donut + filters + hand-off).
 

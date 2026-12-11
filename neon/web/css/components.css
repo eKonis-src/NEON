@@ -161,11 +161,10 @@ a.lg-link:hover, .lg-row.is-on a.lg-link { background: var(--glass); }
   border-bottom: 1px solid var(--wire); background: var(--glass); position: sticky; top: 0;
 }
 .ttable td { border-top: 1px solid var(--wire); }
-.trow { position: relative; }
+.trow { cursor: pointer; }
 .trow:hover { background: var(--glass); }
 .tlink { text-decoration: none; font-weight: 500; }
-.tlink::after { content: ""; position: absolute; inset: 0; } /* whole row is the link */
-.tlink:focus-visible { box-shadow: none; }
+.tlink:focus-visible { box-shadow: none; } /* the row shows the ring */
 .trow:has(.tlink:focus-visible) { box-shadow: inset 0 0 0 2px var(--neon); }
 .tsub { display: block; color: var(--smoke); font-size: var(--fs-sm); font-stretch: var(--narrow); }
 .c-key { width: 6.5em; white-space: nowrap; }
