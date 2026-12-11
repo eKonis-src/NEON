@@ -29,6 +29,7 @@ from . import __version__, health
 from .backup import last_backup
 from .config import Config
 from .store import TOKEN_PREFIX, NeonError, Store
+from .webhooks import WebhookDispatcher
 
 log = logging.getLogger("neon")
 
@@ -53,6 +54,7 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     store: Store
     cfg: Config
+    webhooks: WebhookDispatcher | None = None
 
     # ------------------------------------------------------------- plumbing
     def log_message(self, fmt, *args):  # silence default stderr logging; we log in _dispatch
@@ -212,6 +214,12 @@ class Handler(BaseHTTPRequestHandler):
             lines += ["# TYPE neon_db_size_bytes gauge", f"neon_db_size_bytes {os.path.getsize(self.cfg.db_path)}"]
         except OSError:
             pass
+        if self.webhooks is not None:
+            w = self.webhooks.stats()
+            lines += ["# HELP neon_webhooks_total Outbound webhook deliveries by result.",
+                      "# TYPE neon_webhooks_total counter"]
+            lines += [f'neon_webhooks_total{{result="{k}"}} {w[k]}' for k in ("delivered", "failed", "dropped")]
+            lines += ["# TYPE neon_webhooks_queued gauge", f"neon_webhooks_queued {w['queued']}"]
         last = last_backup(self.cfg.backup_dir)
         if last:
             from datetime import datetime, timezone
@@ -348,12 +356,21 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
     request_queue_size = 64
+    webhooks: WebhookDispatcher | None = None
 
 
-def make_server(cfg: Config, store: Store | None = None) -> Server:
+def make_server(cfg: Config, store: Store | None = None, webhooks: WebhookDispatcher | None = None) -> Server:
+    """Bind the server. With NEON_WEBHOOK_URLS set (or `webhooks` given) a started dispatcher is
+    registered as a store listener and exposed as `server.webhooks`."""
     store = store or Store(cfg.db_path)
-    handler = type("BoundHandler", (Handler,), {"store": store, "cfg": cfg})
-    return Server((cfg.host, cfg.port), handler)
+    if webhooks is None and cfg.webhook_urls:
+        webhooks = WebhookDispatcher(cfg.webhook_urls, cfg.webhook_min_urgency, cfg.webhook_timeout)
+    if webhooks is not None:
+        store.add_listener(webhooks.start())
+    handler = type("BoundHandler", (Handler,), {"store": store, "cfg": cfg, "webhooks": webhooks})
+    server = Server((cfg.host, cfg.port), handler)
+    server.webhooks = webhooks
+    return server
 
 
 # ----------------------------------------------------------------- systemd integration
@@ -388,7 +405,11 @@ def _watchdog(store: Store, cfg: Config, stop: threading.Event):
 def main() -> int:
     logging.basicConfig(level=os.environ.get("NEON_LOG_LEVEL", "INFO"),
                         format="%(asctime)s %(levelname)s %(name)s %(message)s", stream=sys.stdout)
-    cfg = Config.from_env()
+    try:
+        cfg = Config.from_env()
+    except ValueError as e:
+        log.error("invalid configuration: %s", e)
+        return 2
     if not cfg.token and cfg.host not in ("127.0.0.1", "localhost", "::1"):
         log.error("refusing to listen on %s without NEON_TOKEN set", cfg.host)
         return 2
@@ -408,9 +429,13 @@ def main() -> int:
     signal.signal(signal.SIGINT, shutdown)
     threading.Thread(target=_watchdog, args=(store, cfg, stop), daemon=True, name="watchdog").start()
     log.info("neon %s listening on http://%s:%d db=%s", __version__, cfg.host, httpd.server_address[1], cfg.db_path)
+    if httpd.webhooks:
+        log.info("webhooks enabled: %d URL(s), min urgency %s", len(cfg.webhook_urls), cfg.webhook_min_urgency)
     sd_notify("READY=1")
     httpd.serve_forever(poll_interval=0.5)
     httpd.server_close()
+    if httpd.webhooks:
+        httpd.webhooks.stop(timeout=cfg.webhook_timeout)
     log.info("bye")
     return 0
 

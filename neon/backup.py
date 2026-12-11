@@ -169,7 +169,7 @@ def restore(path: str, db_path: str) -> dict:
 
 
 def main(argv=None) -> int:
-    cfg = Config.from_env()
+    cfg = Config.from_env(webhooks=False)  # backups must not depend on webhook config
     p = argparse.ArgumentParser(prog="neon-backup", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
