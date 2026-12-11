@@ -558,6 +558,24 @@ class Store:
                                f"{'s' if len(unfinished) != 1 else ''} ({keys}); pass carry_over_to"
                                " (CLI: --carry-over-to X.Y.Z) to move them, or force=true (CLI: --force)"
                                " to ship anyway")
+            carry_created = False
+            if carry and carry != BACKLOG:
+                # NEON-41: carrying onto the shipped release itself, or onto a closed release, would leave
+                # active tickets on a released version without --force (the NEON-2 guard).
+                if carry == version:
+                    raise Invalid(f"carry_over_to cannot be the release being shipped ({version})")
+                target = self._get_release(conn, project["id"], carry)
+                if target is not None and target["status"] in ("released", "cancelled"):
+                    raise Invalid(f"carry_over_to {carry} is {target['status']}; carry unfinished work to a"
+                                  " planned or in-progress release")
+                if target is None and unfinished:
+                    # record it as planned so carried tickets never point at a phantom version
+                    conn.execute(
+                        "INSERT INTO releases(project_id,version,status,notes,created_at,updated_at)"
+                        " VALUES (?,?,'planned','',?,?)", (project["id"], carry, ts, ts))
+                    self._event(conn, project["id"], "release_created", actor, field="version", new=carry,
+                                body=f"created as carry-over target when shipping {version}")
+                    carry_created = True
             if rel is None:
                 conn.execute(
                     "INSERT INTO releases(project_id,version,status,title,notes,released_at,created_at,updated_at)"
@@ -585,7 +603,8 @@ class Store:
                                 field="target_release", old=version, new=carry, body="carried over at release")
             release = _row(self._get_release(conn, project["id"], version))
         return {"release": release, "project_version": self.get_project(slug)["version"],
-                "unfinished": [t["key"] for t in unfinished], "carried_over_to": carry if unfinished else None}
+                "unfinished": [t["key"] for t in unfinished], "carried_over_to": carry if unfinished else None,
+                "carry_over_release_created": carry_created}
 
     def suggest_release(self, slug: str, urgency: str, type_: str) -> dict:
         """Deterministic semver-based release suggestion. Agents may override it with a rationale."""

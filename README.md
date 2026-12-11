@@ -144,6 +144,8 @@ neon release list | create 1.1.0 | update 1.1.0 --status in_progress | ship 1.1.
                                                 # ship needs an existing release (404 otherwise); --create to make it on the fly
 #   ship refuses (409) while active tickets still target the release: --carry-over-to moves them,
 #   --force ships anyway and lists them as "unfinished"
+#   --carry-over-to must not be the shipped version or a released/cancelled release (400); an unknown
+#   version is recorded as a planned release (response: "carry_over_release_created": true)
 #   ship is the only way to release: create/update with --status released is refused (400)
 #   moving a shipped release back (update X --status planned|in_progress|cancelled) is 409 unless
 #   --reopen: clears released_at, records release_reopened; project version is not rolled back

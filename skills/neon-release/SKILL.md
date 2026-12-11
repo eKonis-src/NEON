@@ -80,7 +80,9 @@ If active tickets (open, in_progress, blocked, in_review) still target the relea
 `--carry-over-to` nor `--force` is given, `ship` fails with **409 Conflict** listing the ticket
 keys, and nothing is changed. Show the user those tickets and ask what to do:
 
-- `--carry-over-to X.Y.Z` (preferred): ship and move them to the next release.
+- `--carry-over-to X.Y.Z` (preferred): ship and move them to the next release. It must be a
+  planned or in-progress release, or a version with no record yet (created as planned); the
+  shipped version itself or a released/cancelled release is refused with 400.
 - `--force`: ship anyway, leaving them targeting the released version (they're returned as
   `unfinished`). **Never use `--force` without the user's explicit OK.**
 - Or close / re-target them individually first, then ship with no flag.
