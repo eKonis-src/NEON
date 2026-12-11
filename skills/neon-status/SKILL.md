@@ -12,10 +12,11 @@ All reads go through the `neon` CLI, which prints JSON. Use the project from the
 
 | question | command |
 |----------|---------|
-| Overview / "how's the project doing" | `neon -p X summary` (brief, state, version, counts, P0/P1 list, open releases) |
+| Overview / "how's the project doing" | `neon -p X summary` (brief, state, version, counts, P0/P1 list, most reported, open releases) |
 | Ongoing work | `neon -p X ticket list --status active --brief` |
 | Urgent stuff | `neon -p X ticket list --status active --urgency P0,P1` |
 | Blocked | `neon -p X ticket list --status blocked` |
+| Most reported / most users affected | `neon -p X ticket list --status active --sort reports --brief` (`report_count`), or `most_reported` in `summary` (top 5 with more than one report) |
 | What changed since … | `neon -p X updates --since 24h` (also `7d`, `2w`, `2026-12-01`) |
 | Tickets touched since … | `neon -p X ticket list --since 7d --sort updated --brief` |
 | What's in a release | `neon -p X ticket list --release 1.4.0` and `neon -p X release list` |
@@ -45,7 +46,7 @@ descriptions; add `--limit` for big projects.
   and the next planned release when relevant.
 - For a single ticket, show its links in the detail ("blocked by ACME-20 (in_progress)",
   "regression of ACME-12 (done)", "duplicates: ACME-13, ACME-14") with each linked ticket's status.
-- Flag things that look wrong: P0/P1 tickets not in progress, tickets blocked by something
+- Flag things that look wrong: P2/P3 tickets with a high `report_count`, P0/P1 tickets not in progress, tickets blocked by something
   already done, tickets targeted at an already
   released version, long-blocked tickets, active tickets with no release.
 - Don't modify anything while answering a query; offer the change instead (see the

@@ -27,6 +27,9 @@ neon ticket show SMK-1 | grep -q '"duplicated_by"'
 { neon ticket link SMK-1 SMK-2 --kind relates 2>&1 || true; } | grep -q 'HTTP 409'
 step unlink;        neon ticket unlink SMK-1 SMK-2 --kind relates >/dev/null
 neon ticket history SMK-1 | grep -q link_removed
+step report;       neon ticket report SMK-1 --feedback "Crashes for me too" --source email | grep -q '"report_count": 2'
+step most-reported; neon summary | grep -A3 '"most_reported"' | grep -q SMK-1
+step sort-reports;  neon ticket list --sort reports --brief | grep -q '"report_count": 2'
 step close;         neon ticket update SMK-1 --status "done" --comment fixed | grep -q '"done"'
 step release;       neon release create 1.0.1 --title "Smoke fixes" | grep -q '"planned"'
 step ship-unknown;  { neon release ship 9.9.9 2>&1 || true; } | grep -q 'HTTP 404: release 9.9.9 not found'

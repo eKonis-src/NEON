@@ -119,7 +119,7 @@ with a stated reason:
 ## CLI
 
 ```bash
-neon summary                                    # brief, state, version, counts, urgent tickets
+neon summary                                    # brief, state, version, counts, urgent + most reported tickets
 neon ticket list --status active --brief        # ongoing work (active = open,in_progress,blocked,in_review)
 neon ticket list --urgency P0,P1 -q "login"     # filter + search
 #   -q: full-text search, stemmed ("searching" finds "Search is slow"), all words must match, or an
@@ -127,11 +127,14 @@ neon ticket list --urgency P0,P1 -q "login"     # filter + search
 neon ticket similar --text "search takes forever on big projects" [--status active|closed|all] [--limit 5]
                                                 # dedupe: top-N similar tickets, score 0..1 + matched_terms (--text - reads stdin)
 neon ticket list --since 7d --sort updated
+neon ticket list --status active --sort reports --brief   # most reported first (report_count DESC)
 neon ticket show APP-12 / history APP-12
 neon ticket create --title ... --type bug --urgency P1 --release 1.0.1   # or --json - for a full payload
 neon ticket update APP-12 --status done --comment "fixed in a1b2c3"
 neon ticket link APP-12 APP-15 --kind blocks    # kinds: relates, blocks, regression_of, duplicate_of
 neon ticket unlink APP-12 APP-15 --kind blocks  # links show up in `ticket show` (both directions)
+neon ticket report APP-12 --feedback "<verbatim>" --source email --reporter bob   # duplicate report: report_count+1
+                                                # --feedback - reads the feedback from stdin
 neon updates --since 24h                        # audit-log activity feed
 neon suggest-release --urgency P2 --type feature
 neon release list | create 1.1.0 | update 1.1.0 --status in_progress | ship 1.1.0 --carry-over-to 1.1.1
@@ -160,17 +163,18 @@ per-actor token (unknown or revoked → 401). The audit-log actor is derived fro
 | `GET /metrics` | Prometheus text: ticket gauges, DB size, backup age, uptime. Open unless `NEON_METRICS_TOKEN` is set; then it needs `Authorization: Bearer` with that token (or the main token) |
 | `GET, POST /api/v1/projects` | list / create |
 | `GET, PATCH /api/v1/projects/{slug}` | brief, state, version, name, repo_url |
-| `GET /api/v1/projects/{slug}/summary` | dashboard |
+| `GET /api/v1/projects/{slug}/summary` | dashboard; `most_reported` = top 5 active tickets with `report_count` > 1 |
 | `GET /api/v1/projects/{slug}/events?since=` | activity feed |
 | `GET /api/v1/projects/{slug}/suggest-release?urgency=&type=` | release suggestion |
 | `GET /api/v1/projects/{slug}/patchnotes?version=\|since=&format=md\|json&include_chores=1&draft=1` | patch notes; `draft=1` (needs `version`) previews all non-wontfix/duplicate tickets of the version with their status |
 | `GET, POST /api/v1/projects/{slug}/releases` · `PATCH .../releases/{v}` · `POST .../releases/{v}/ship` | releases |
-| `GET, POST /api/v1/projects/{slug}/tickets` | filters: `status, urgency, type, release, component, assignee, tag, q, updated_since, sort, limit`. `q` is a full-text search (FTS5, porter stemming) over title, description, raw_feedback, component and tags, every word must match (or equal a ticket key); with `q` results are ordered by relevance (`sort=relevance`, the default then) and carry a `score` (bm25, higher = better) |
+| `GET, POST /api/v1/projects/{slug}/tickets` | filters: `status, urgency, type, release, component, assignee, tag, q, updated_since, sort, limit`. `q` is a full-text search (FTS5, porter stemming) over title, description, raw_feedback, component and tags, every word must match (or equal a ticket key); with `q` results are ordered by relevance (`sort=relevance`, the default then) and carry a `score` (bm25, higher = better); `sort=relevance\|urgency\|updated\|created\|reports` (reports = most reported first) |
 | `GET /api/v1/projects/{slug}/tickets/similar?text=&status=active\|closed\|all&limit=5` | dedupe: tickets most similar to free text (any significant term may match; stopwords and 1–2 char words dropped), ranked by bm25. Each: `key, title, status, urgency, type, target_release, score` (0..1, relative to the best hit) and `matched_terms`. `limit` 1–50; empty `text` → 400 |
 | `GET, POST /api/v1/tokens` | admin token only (else 403): list per-actor tokens (no secrets) / create `{"name"}` → 201 `{name, token, created_at}`; the token is shown only once |
 | `POST /api/v1/tokens/{name}/revoke` · `POST .../rotate` | admin only: revoke (row kept) / issue a new secret (old one stops working) |
-| `GET, PATCH /api/v1/tickets/{key}` · `POST .../comments` · `GET .../events` | single ticket; GET includes `links` (`kind, key, title, status, direction`; incoming links use `blocked_by`, `has_regression`, `duplicated_by`) |
+| `GET, PATCH /api/v1/tickets/{key}` · `POST .../comments` · `GET .../events` | single ticket; GET includes `comments`, `report_count`, `reports` and `links` (`kind, key, title, status, direction`; incoming links use `blocked_by`, `has_regression`, `duplicated_by`) |
 | `POST /api/v1/tickets/{key}/links` · `POST .../links/remove` | `{"to": "KEY", "kind": "relates\|blocks\|regression_of\|duplicate_of"}`: add (201; 409 if it exists) / remove a link. `duplicate_of` must stay in the same project and mirrors the ticket's `duplicate_of` field; `relates` is symmetric |
+| `POST /api/v1/tickets/{key}/reports` | `{"feedback": "...", "source": "...", "reporter": "..."}` (feedback required): another report of the same issue. Increments `report_count`, bumps `updated_at`, logs a `report` event (body = feedback, field = source, new_value = reporter); returns the ticket (201) |
 
 Nothing is ever deleted through the API. Tickets are closed as `done`, `wontfix` or `duplicate`.
 
