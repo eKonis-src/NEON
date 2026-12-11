@@ -4,11 +4,16 @@ Everything returns plain dicts so the HTTP layer can serialise them directly.
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
+import logging
 import re
+import secrets
 import sqlite3
 import threading
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from typing import Any, Iterator
 
 from . import db
@@ -31,6 +36,10 @@ SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 PREFIX_RE = re.compile(r"^[A-Z][A-Z0-9]{1,9}$")
 SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:[-+][0-9A-Za-z.-]+)?$")
 KEY_RE = re.compile(r"^[A-Z][A-Z0-9]{1,9}-\d+$")
+TOKEN_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,39}$")
+RESERVED_TOKEN_NAMES = ("admin", "anonymous")  # identities the server derives itself
+TOKEN_PREFIX = "neon_"
+LAST_USED_RESOLUTION = timedelta(minutes=1)
 BACKLOG = "backlog"
 
 PATCHNOTE_SECTIONS = [
@@ -43,6 +52,9 @@ PATCHNOTE_SECTIONS = [
     ("chore", "Maintenance"),
     ("question", "Other"),
 ]
+
+
+log = logging.getLogger("neon")
 
 
 class NeonError(Exception):
@@ -714,6 +726,88 @@ class Store:
                 lines.append(f"- {comp}{t['title']} ({t['key']}){mark}")
             lines.append("")
         return "\n".join(lines).rstrip() + "\n"
+
+    # ------------------------------------------------------------------ api tokens
+    # Per-actor tokens are not project data, so changes go to the server log, not the events table.
+    @staticmethod
+    def _hash_token(token: str) -> str:
+        return hashlib.sha256(token.encode()).hexdigest()
+
+    @staticmethod
+    def _token_out(row: sqlite3.Row) -> dict:
+        return {"name": row["name"], "created_at": row["created_at"], "created_by": row["created_by"],
+                "last_used_at": row["last_used_at"], "revoked_at": row["revoked_at"],
+                "active": row["revoked_at"] is None}
+
+    def _token_row(self, conn, name: str) -> sqlite3.Row:
+        row = conn.execute("SELECT * FROM api_tokens WHERE name=?", (name,)).fetchone()
+        if row is None:
+            raise NotFound(f"token '{name}' not found")
+        return row
+
+    def create_token(self, payload: dict, actor: str | None = None) -> dict:
+        name = _text(payload, "name", required=True, max_len=40)
+        if not TOKEN_NAME_RE.match(name):
+            raise Invalid("'name' must be 1-40 chars: lowercase letters, digits, '.', '_' or '-',"
+                          " starting with a letter or digit")
+        if name in RESERVED_TOKEN_NAMES:
+            raise Invalid(f"'{name}' is reserved")
+        token = TOKEN_PREFIX + secrets.token_urlsafe(32)
+        ts = db.now()
+        with self.tx() as conn:
+            try:
+                conn.execute("INSERT INTO api_tokens(name, token_hash, created_at, created_by) VALUES (?,?,?,?)",
+                             (name, self._hash_token(token), ts, actor))
+            except sqlite3.IntegrityError:
+                raise Conflict(f"token '{name}' already exists (use rotate to issue a new one)") from None
+        log.info("token created name=%s by=%s", name, actor)
+        return {"name": name, "token": token, "created_at": ts}
+
+    def list_tokens(self) -> list[dict]:
+        rows = self.read().execute("SELECT * FROM api_tokens ORDER BY name").fetchall()
+        return [self._token_out(r) for r in rows]
+
+    def revoke_token(self, name: str, actor: str | None = None) -> dict:
+        with self.tx() as conn:
+            row = self._token_row(conn, name)
+            if row["revoked_at"] is not None:
+                raise Conflict(f"token '{name}' is already revoked")
+            conn.execute("UPDATE api_tokens SET revoked_at=? WHERE id=?", (db.now(), row["id"]))
+            row = self._token_row(conn, name)
+        log.info("token revoked name=%s by=%s", name, actor)
+        return self._token_out(row)
+
+    def rotate_token(self, name: str, actor: str | None = None) -> dict:
+        """Issue a new secret for `name`; the old one stops working. Re-activates a revoked token."""
+        token = TOKEN_PREFIX + secrets.token_urlsafe(32)
+        with self.tx() as conn:
+            row = self._token_row(conn, name)
+            conn.execute("UPDATE api_tokens SET token_hash=?, revoked_at=NULL, last_used_at=NULL WHERE id=?",
+                         (self._hash_token(token), row["id"]))
+        log.info("token rotated name=%s by=%s%s", name, actor,
+                 " (re-activated)" if row["revoked_at"] is not None else "")
+        return {"name": name, "token": token, "created_at": row["created_at"], "rotated_at": db.now()}
+
+    def authenticate_token(self, token: str) -> str | None:
+        """Name of the active per-actor token matching `token`, else None."""
+        if not token.startswith(TOKEN_PREFIX):
+            return None
+        digest = self._hash_token(token)
+        conn = self.read()
+        row = conn.execute("SELECT id, name, token_hash, last_used_at, revoked_at FROM api_tokens"
+                           " WHERE token_hash=?", (digest,)).fetchone()
+        if row is None or not hmac.compare_digest(row["token_hash"], digest) or row["revoked_at"] is not None:
+            return None
+        ts = db.now()
+        cutoff = (datetime.now(timezone.utc) - LAST_USED_RESOLUTION).isoformat(timespec="milliseconds")
+        cutoff = cutoff.replace("+00:00", "Z")
+        if row["last_used_at"] is None or row["last_used_at"] < cutoff:
+            try:  # best effort: never fail a request because last_used_at could not be written
+                conn.execute("UPDATE api_tokens SET last_used_at=? WHERE id=? AND"
+                             " (last_used_at IS NULL OR last_used_at < ?)", (ts, row["id"], cutoff))
+            except sqlite3.OperationalError:
+                log.warning("could not update last_used_at for token %s", row["name"])
+        return row["name"]
 
     def metrics(self) -> dict:
         conn = self.read()

@@ -85,6 +85,19 @@ MIGRATIONS: dict[int, str] = {
     CREATE INDEX ix_events_project_ts ON events(project_id, ts);
     CREATE INDEX ix_events_ticket_ts  ON events(ticket_id, ts);
     """,
+    2: """
+    -- Per-actor API tokens (NEON-9). Only the sha256 hex of a token is stored; rows are never
+    -- deleted (revoked_at is set instead) and rotation replaces token_hash in place.
+    CREATE TABLE api_tokens (
+        id           INTEGER PRIMARY KEY,
+        name         TEXT NOT NULL UNIQUE,
+        token_hash   TEXT NOT NULL UNIQUE,
+        created_at   TEXT NOT NULL,
+        created_by   TEXT,
+        last_used_at TEXT,
+        revoked_at   TEXT
+    );
+    """,
 }
 
 SCHEMA_VERSION = max(MIGRATIONS)

@@ -1,11 +1,12 @@
 ---
 name: neon-project
-description: Manage NEON projects and ticket lifecycle — register a project, write or refresh its brief, current state and version, and move tickets through their workflow (start, block, review, close, won't-fix, mark duplicate, reassign, re-prioritise, comment). Use when the user says "add project", "update the brief/state", "we're now on version X", "start/close/assign NEON-12", "mark as duplicate", or otherwise changes ticket or project data.
+description: Manage NEON projects and ticket lifecycle — register a project, write or refresh its brief, current state and version, and move tickets through their workflow (start, block, review, close, won't-fix, mark duplicate, reassign, re-prioritise, comment). Use when the user says "add project", "update the brief/state", "we're now on version X", "start/close/assign NEON-12", "mark as duplicate", or otherwise changes ticket or project data. Also creates, lists, rotates and revokes per-actor API tokens ("give alice a token").
 ---
 
 # Managing NEON projects and tickets
 
-Use the `neon` CLI. Pass `--actor claude` on writes so the audit log shows who changed what.
+Use the `neon` CLI. Pass `--actor claude` on writes: the audit log records the token's owner
+plus "(via claude)", so it shows who changed what and through which agent.
 Nothing is ever deleted: closed tickets use a terminal status, and every change is in history.
 
 ## Projects
@@ -55,3 +56,17 @@ the surviving ticket with any new information from the duplicate.
 
 If the user asks to close tickets in bulk (e.g. "everything merged in this PR"), list the
 matching tickets first, confirm, then update each.
+
+## API tokens
+
+Each person or agent should have their own token; the audit log records the token's name, with
+`--actor` only added as "(via ...)". Token commands need the admin token (others get HTTP 403):
+
+```bash
+neon token create alice     # secret is printed once: hand it over, don't paste it into tickets
+neon token list
+neon token rotate alice     # leaked or lost: new secret, old one stops working
+neon token revoke alice     # person/agent no longer needs access
+```
+
+Confirm with the user before revoking or rotating a token: whoever uses it loses access at once.
