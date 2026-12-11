@@ -2,6 +2,9 @@
 
 Migrations are append-only: add a new entry to MIGRATIONS, never edit an old one.
 The applied version is tracked in PRAGMA user_version.
+
+A migration is either a script (split on ';', so no semicolons inside statements) or a list of
+statements executed as-is (use that form when a statement contains ';', e.g. trigger bodies).
 """
 from __future__ import annotations
 
@@ -9,7 +12,7 @@ import os
 import sqlite3
 from datetime import datetime, timezone
 
-MIGRATIONS: dict[int, str] = {
+MIGRATIONS: dict[int, str | list[str]] = {
     1: """
     CREATE TABLE projects (
         id           INTEGER PRIMARY KEY,
@@ -85,6 +88,28 @@ MIGRATIONS: dict[int, str] = {
     CREATE INDEX ix_events_project_ts ON events(project_id, ts);
     CREATE INDEX ix_events_ticket_ts  ON events(ticket_id, ts);
     """,
+    # NEON-11: full-text search over tickets (external-content FTS5, kept in sync by triggers).
+    3: [
+        """CREATE VIRTUAL TABLE tickets_fts USING fts5(
+            title, description, raw_feedback, component, tags,
+            content='tickets', content_rowid='id', tokenize='porter unicode61')""",
+        """CREATE TRIGGER tickets_fts_ai AFTER INSERT ON tickets BEGIN
+            INSERT INTO tickets_fts(rowid, title, description, raw_feedback, component, tags)
+            VALUES (new.id, new.title, new.description, new.raw_feedback, new.component, new.tags);
+        END""",
+        """CREATE TRIGGER tickets_fts_ad AFTER DELETE ON tickets BEGIN
+            INSERT INTO tickets_fts(tickets_fts, rowid, title, description, raw_feedback, component, tags)
+            VALUES ('delete', old.id, old.title, old.description, old.raw_feedback, old.component, old.tags);
+        END""",
+        """CREATE TRIGGER tickets_fts_au AFTER UPDATE OF title, description, raw_feedback, component, tags
+            ON tickets BEGIN
+            INSERT INTO tickets_fts(tickets_fts, rowid, title, description, raw_feedback, component, tags)
+            VALUES ('delete', old.id, old.title, old.description, old.raw_feedback, old.component, old.tags);
+            INSERT INTO tickets_fts(rowid, title, description, raw_feedback, component, tags)
+            VALUES (new.id, new.title, new.description, new.raw_feedback, new.component, new.tags);
+        END""",
+        "INSERT INTO tickets_fts(tickets_fts) VALUES ('rebuild')",
+    ],
 }
 
 SCHEMA_VERSION = max(MIGRATIONS)
@@ -122,7 +147,9 @@ def migrate(conn: sqlite3.Connection) -> int:
     for version in sorted(v for v in MIGRATIONS if v > current):
         conn.execute("BEGIN IMMEDIATE")
         try:
-            for statement in _split(MIGRATIONS[version]):
+            migration = MIGRATIONS[version]
+            statements = migration if isinstance(migration, list) else _split(migration)
+            for statement in statements:
                 conn.execute(statement)
             conn.execute(f"PRAGMA user_version={version}")
             conn.execute("COMMIT")

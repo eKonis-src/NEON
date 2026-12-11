@@ -186,11 +186,16 @@ def build_parser() -> argparse.ArgumentParser:
     ls.add_argument("--component")
     ls.add_argument("--assignee")
     ls.add_argument("--tag")
-    ls.add_argument("-q", "--query", help="search words in key/title/description/feedback")
+    ls.add_argument("-q", "--query", help="full-text search (stemmed, all words must match) or exact ticket key;"
+                    " sorted by relevance unless --sort is given")
     ls.add_argument("--since", help="updated since: 24h, 7d, ISO date")
-    ls.add_argument("--sort", choices=["urgency", "updated", "created"])
+    ls.add_argument("--sort", choices=["relevance", "urgency", "updated", "created"])
     ls.add_argument("--limit", type=int)
     ls.add_argument("--brief", action="store_true", help="compact one-line-per-ticket output")
+    sm = t.add_parser("similar", help="tickets most similar to a piece of text (dedupe), ranked by relevance")
+    sm.add_argument("--text", required=True, help="free text, e.g. the restated issue ('-' reads stdin)")
+    sm.add_argument("--status", choices=["active", "closed", "all"], help="default: active")
+    sm.add_argument("--limit", type=int, help="1-50, default 5")
 
     up = sub.add_parser("updates", help="activity feed (audit log) for a project")
     up.add_argument("--since", default="24h")
@@ -289,12 +294,17 @@ def run(argv=None) -> object:
             return c.request("GET", f"/api/v1/tickets/{_q(args.key)}/events")
         if action == "comment":
             return c.request("POST", f"/api/v1/tickets/{_q(args.key)}/comments", {"body": args.body})
+        if action == "similar":
+            return c.request("GET", f"/api/v1/projects/{need_project()}/tickets/similar", query={
+                "text": _read_text(None, "-") if args.text == "-" else args.text,
+                "status": args.status, "limit": args.limit})
         tickets = c.request("GET", f"/api/v1/projects/{need_project()}/tickets", query={
             "status": args.status, "urgency": args.urgency, "type": args.type, "release": args.release,
             "component": args.component, "assignee": args.assignee, "tag": args.tag, "q": args.query,
             "updated_since": parse_since(args.since), "sort": args.sort, "limit": args.limit})
         if args.brief:
-            return [{k: t[k] for k in ("key", "urgency", "type", "status", "target_release", "title", "updated_at")}
+            return [{k: t[k] for k in ("key", "urgency", "type", "status", "target_release", "title", "updated_at",
+                                       "score") if k in t}
                     for t in tickets]
         return tickets
     if cmd == "updates":

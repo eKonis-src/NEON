@@ -16,7 +16,9 @@ step auth;          [[ $(curl -s -o /dev/null -w '%{http_code}' "$NEON_URL/api/v
 step project;       neon project create smoke --prefix SMK --version 1.0.0 --brief "smoke test" >/dev/null
 export NEON_PROJECT=smoke
 step ticket;        neon ticket create --title "Crash on save" --type bug --urgency P1 --release 1.0.1 | grep -q SMK-1
-step suggest;       neon suggest-release --urgency P2 --type feature | grep -q '"1.1.0"'
+step search;        neon ticket list -q "saving" | grep -q '"score"'
+step similar;       echo "the app crashes when saving" | neon ticket similar --text - | grep -q '"matched_terms"'
+step suggest;      neon suggest-release --urgency P2 --type feature | grep -q '"1.1.0"'
 step close;         neon ticket update SMK-1 --status "done" --comment fixed | grep -q '"done"'
 step release;       neon release create 1.0.1 --title "Smoke fixes" | grep -q '"planned"'
 step ship-unknown;  { neon release ship 9.9.9 2>&1 || true; } | grep -q 'HTTP 404: release 9.9.9 not found'

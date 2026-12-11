@@ -245,6 +245,11 @@ class Handler(BaseHTTPRequestHandler):
     def tickets_create(self, slug):
         self._send(201, self.store.create_ticket(slug, self._json_body(), self.actor))
 
+    @route("GET", f"/api/v1/projects/{SEG}/tickets/similar")
+    def tickets_similar(self, slug):
+        q = self.query
+        self._send(200, self.store.similar_tickets(slug, q.get("text"), status=q.get("status"), limit=q.get("limit")))
+
     @route("GET", f"/api/v1/tickets/{SEG}")
     def ticket_get(self, key):
         self._send(200, self.store.get_ticket(key))
