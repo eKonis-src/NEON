@@ -1049,33 +1049,44 @@ class Store:
                 t["score"] = _sig(-rank) if rank is not None else 0.0
         return tickets
 
+    FACETS = ("type", "urgency", "status", "release", "component")
+
     def ticket_stats(self, slug: str, filters: dict) -> dict:
         """Counts of the tickets matching the list filters, per type, urgency, status, release and
-        component, plus every version the project knows (for filter pickers)."""
+        component, plus every version the project knows (for filter pickers).
+
+        `facets` holds the same counts with that dimension's own filter left out, which is what a
+        filter picker shows: choosing P1 must not turn the P0/P2/P3 counts into zeros."""
         conn = self.read()
         project = self._project_row(conn, slug)
-        where, args, _ = self._ticket_where(project, filters)
-        rows = conn.execute(
-            f"SELECT t.type, t.urgency, t.status, t.target_release, t.component FROM tickets t"
-            f" WHERE {' AND '.join(where)}", args).fetchall()
-        out = {
-            "total": len(rows),
-            "by_type": {k: 0 for k in TYPES},
-            "by_urgency": {k: 0 for k in URGENCIES},
-            "by_status": {k: 0 for k in STATUSES},
-            "by_release": {},
-            "by_component": {},
-        }
-        for r in rows:
-            out["by_type"][r["type"]] += 1
-            out["by_urgency"][r["urgency"]] += 1
-            out["by_status"][r["status"]] += 1
-            rel = r["target_release"] or "unset"
-            out["by_release"][rel] = out["by_release"].get(rel, 0) + 1
-            comp = r["component"] or "none"
-            out["by_component"][comp] = out["by_component"].get(comp, 0) + 1
-        out["by_release"] = dict(sorted(out["by_release"].items(), key=lambda kv: _release_order(kv[0])))
-        out["by_component"] = dict(sorted(out["by_component"].items(), key=lambda kv: (-kv[1], kv[0])))
+
+        def count(f: dict) -> tuple[int, dict]:
+            where, args, _ = self._ticket_where(project, f)
+            rows = conn.execute(
+                f"SELECT t.type, t.urgency, t.status, t.target_release, t.component FROM tickets t"
+                f" WHERE {' AND '.join(where)}", args).fetchall()
+            by = {"type": {k: 0 for k in TYPES}, "urgency": {k: 0 for k in URGENCIES},
+                  "status": {k: 0 for k in STATUSES}, "release": {}, "component": {}}
+            for r in rows:
+                by["type"][r["type"]] += 1
+                by["urgency"][r["urgency"]] += 1
+                by["status"][r["status"]] += 1
+                rel = r["target_release"] or "unset"
+                by["release"][rel] = by["release"].get(rel, 0) + 1
+                comp = r["component"] or "none"
+                by["component"][comp] = by["component"].get(comp, 0) + 1
+            by["release"] = dict(sorted(by["release"].items(), key=lambda kv: _release_order(kv[0])))
+            by["component"] = dict(sorted(by["component"].items(), key=lambda kv: (-kv[1], kv[0])))
+            return len(rows), by
+
+        total, by = count(filters)
+        out: dict = {"total": total, **{f"by_{k}": v for k, v in by.items()}}
+        out["facets"] = {}
+        for dim in self.FACETS:
+            if filters.get(dim):
+                out["facets"][dim] = count({k: v for k, v in filters.items() if k != dim})[1][dim]
+            else:
+                out["facets"][dim] = by[dim]
         versions = {r[0] for r in conn.execute(
             "SELECT DISTINCT target_release FROM tickets WHERE project_id=? AND target_release IS NOT NULL",
             (project["id"],))}

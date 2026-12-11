@@ -76,7 +76,7 @@ export default {
         tickets, project, dateField, groupBy: first?.key,
         empty: q ? `No ticket matches "${q}" with these filters.` : 'No ticket matches these filters. Clear a filter to see more.',
       }));
-      bar.setCounts({ urgency: stats.by_urgency, status: stats.by_status, type: stats.by_type, release: stats.by_release });
+      bar.setCounts(stats.facets);
     }
 
     await refresh();

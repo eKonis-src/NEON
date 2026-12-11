@@ -18,7 +18,7 @@ export default {
     mount(ctx.el, html`
       <section class="page project">
         <header class="page-head"><h1 class="page-title">${p.name}</h1>
-          <p class="page-meta"><span class="ver-chip">v${p.version}</span> ticket keys ${p.key_prefix}-…, since ${date(p.created_at)}</p></header>
+          <p class="page-meta"><span class="ver-chip">v${p.version}</span> Tracked since ${date(p.created_at)}. Ticket keys start with ${p.key_prefix}-.</p></header>
         <div class="project-grid">
           <div>
             <section class="block"><h2 class="block-title">Current state</h2>

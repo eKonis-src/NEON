@@ -15,7 +15,7 @@ body {
 }
 h1, h2, h3, h4, h5, h6 { margin: 0; font-weight: 650; line-height: 1.2; }
 p { margin: 0; }
-a { color: inherit; text-decoration-color: var(--wire-2); text-underline-offset: 3px; }
+a { color: inherit; text-decoration-color: var(--wire-2); text-decoration-thickness: 1px; text-underline-offset: 0.2em; }
 a:hover { text-decoration-color: var(--filament); }
 code {
   font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
@@ -85,7 +85,7 @@ button, input, select { font: inherit; color: inherit; }
 .side-foot { margin-top: auto; padding: var(--s4) var(--s2) 0; border-top: 1px solid var(--wire); color: var(--ash); font-size: var(--fs-sm); display: grid; gap: var(--s1); }
 .side-foot strong { color: var(--filament); font-weight: 600; }
 .side-foot .ver { color: var(--smoke); }
-.link-btn { background: none; border: 0; padding: 0; color: var(--ash); text-decoration: underline; text-decoration-color: var(--wire-2); text-underline-offset: 3px; cursor: pointer; justify-self: start; }
+.link-btn { background: none; border: 0; padding: 0; color: var(--ash); text-decoration: underline; text-decoration-color: var(--wire-2); text-decoration-thickness: 1px; text-underline-offset: 0.2em; cursor: pointer; justify-self: start; }
 .link-btn:hover { color: var(--filament); }
 
 .main { min-width: 0; padding: var(--s7) clamp(var(--s4), 4vw, var(--s8)) var(--s8); }

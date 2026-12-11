@@ -16,6 +16,8 @@ const ATTENTION_LABELS = {
   cancelled_target: 'Targets a cancelled version',
   no_release: 'No version planned',
 };
+// Shorter wording for one ticket's row: its priority tag already says it is urgent.
+const ROW_LABELS = { urgent_not_started: 'Not started', urgent_unassigned: 'Nobody assigned' };
 
 export default {
   id: 'dashboard',
@@ -104,7 +106,7 @@ export default {
           </li>`)}</ol>`
         : html`<p class="empty">No ticket matches these filters.</p>`);
       mount(openEl, html`<a class="btn btn-primary btn-open" href="${toTickets()}">${stats.total ? `Open ${plural(stats.total, 'ticket')} in Tickets` : 'Go to Tickets'}</a>`);
-      bar.setCounts({ urgency: stats.by_urgency, status: stats.by_status, release: stats.by_release });
+      bar.setCounts(stats.facets);
     }
 
     await refresh();
@@ -112,7 +114,14 @@ export default {
 };
 
 function attention(summary, ctx) {
-  const items = summary.attention.slice(0, 7);
+  // One row per ticket: a ticket flagged for several reasons lists them together.
+  const byKey = new Map();
+  for (const a of summary.attention) {
+    const why = ROW_LABELS[a.kind] || ATTENTION_LABELS[a.kind] || humanize(a.kind);
+    if (byKey.has(a.key)) byKey.get(a.key).why.push(why);
+    else byKey.set(a.key, { ...a, why: [why] });
+  }
+  const items = [...byKey.values()].slice(0, 7);
   if (!items.length) return html`<p class="empty">Nothing needs attention. Urgent work is assigned and moving.</p>`;
   const counts = Object.entries(summary.attention_counts).filter(([, n]) => n);
   return html`
@@ -121,7 +130,7 @@ function attention(summary, ctx) {
       <li class="att-row">
         ${urgencyTag(a.urgency)}
         <a href="${ctx.href('ticket/:key', { key: a.key })}"><span class="tkey">${a.key}</span> ${a.title}</a>
-        <span class="att-why">${ATTENTION_LABELS[a.kind] || humanize(a.kind)}${a.status ? `, ${statusLabel(a.status).toLowerCase()}` : ''}</span>
+        <span class="att-why">${a.why.map((w, i) => (i ? w.toLowerCase() : w)).join(', ')}${a.status ? `; ${statusLabel(a.status).toLowerCase()}` : ''}</span>
       </li>`)}</ul>`;
 }
 

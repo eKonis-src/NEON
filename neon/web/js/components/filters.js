@@ -44,7 +44,8 @@ export function filtersToQuery(filters) {
 }
 
 /**
- * Render toggle groups into `el`. `counts` (optional) is {dim: {value: n}} from /stats.
+ * Render toggle groups into `el`. `counts` (optional) is {dim: {value: n}}: pass /stats `facets`, where
+ * each dimension is counted without its own filter (so picking P1 still shows how many P2 there are).
  * onChange(newValues) is called with a fresh object on every toggle.
  */
 export function filterBar(el, { defs, dims, values, counts = {}, onChange }) {
@@ -62,7 +63,7 @@ export function filterBar(el, { defs, dims, values, counts = {}, onChange }) {
               return html`<button type="button" class="fchip fchip-preset" data-dim="${dim}" data-preset="${p.values.join(',')}" aria-pressed="${on}">${p.label}</button>`;
             })}
             ${def.options.map((o) => {
-              const n = counts[dim]?.[o.value];
+              const n = counts[dim] ? (counts[dim][o.value] ?? 0) : undefined;
               return html`<button type="button" class="fchip" data-dim="${dim}" data-value="${o.value}"
                   ${dim === 'urgency' ? html`data-urgency="${o.value}"` : ''} ${dim === 'type' ? html`data-type="${o.value}"` : ''}
                   aria-pressed="${sel.includes(o.value)}" title="${o.title || ''}">${o.label}${n !== undefined ? html`<span class="fcount">${n}</span>` : ''}</button>`;

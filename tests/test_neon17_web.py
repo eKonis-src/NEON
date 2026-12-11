@@ -70,6 +70,17 @@ class TestStatsAndChanges(StoreCase):
         self.assertEqual(s["versions"], ["1.2.3", "1.3.0"])
         self.assertEqual(self.store.ticket_stats("app", {"urgency": "P2"})["by_status"]["done"], 1)
 
+    def test_stats_facets_ignore_their_own_filter(self):
+        self.ticket(type="bug", urgency="P1", target_release="1.3.0")
+        self.ticket(type="feature", urgency="P2", target_release="1.3.0")
+        self.ticket(type="bug", urgency="P2", target_release="1.4.0")
+        s = self.store.ticket_stats("app", {"urgency": "P1", "release": "1.3.0"})
+        self.assertEqual(s["total"], 1)
+        self.assertEqual(s["by_urgency"]["P2"], 0)
+        self.assertEqual(s["facets"]["urgency"]["P2"], 1)   # other priorities, still within 1.3.0
+        self.assertEqual(s["facets"]["release"], {"1.3.0": 1})  # P1 only, every version
+        self.assertEqual(s["facets"]["type"]["bug"], 1)     # unfiltered dim: same as by_type
+
     def test_changes_group_by_pull_request(self):
         pr = "https://github.com/o/r/pull/7"
         self.ticket(status="done", target_release="1.3.0", fixed_in=f"{pr} (abc1234)")

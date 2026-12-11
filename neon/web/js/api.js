@@ -26,7 +26,7 @@ export function toQuery(params = {}) {
       if (v.length) q.set(k, v.join(','));
     } else q.set(k, String(v));
   }
-  const s = q.toString();
+  const s = q.toString().replace(/%2C/gi, ','); // keep lists readable: ?status=open,blocked
   return s ? `?${s}` : '';
 }
 
