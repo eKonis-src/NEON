@@ -143,6 +143,9 @@ neon release list | create 1.1.0 | update 1.1.0 --status in_progress | ship 1.1.
                                                 # ship needs an existing release (404 otherwise); --create to make it on the fly
 #   ship refuses (409) while active tickets still target the release: --carry-over-to moves them,
 #   --force ships anyway and lists them as "unfinished"
+#   ship is the only way to release: create/update with --status released is refused (400)
+#   moving a shipped release back (update X --status planned|in_progress|cancelled) is 409 unless
+#   --reopen: clears released_at, records release_reopened; project version is not rolled back
 neon patchnotes --version 1.1.0 [--format json] # or --since 14d
 neon patchnotes --version 1.1.0 --draft         # preview: all tickets of 1.1.0 (not wontfix/duplicate), with status
 neon patchnotes --version 1.1.0 --with-resolution  # append " — <resolution note>" to lines that have one (combines with --draft)
@@ -170,7 +173,7 @@ per-actor token (unknown or revoked → 401). The audit-log actor is derived fro
 | `GET /api/v1/projects/{slug}/events?since=` | activity feed |
 | `GET /api/v1/projects/{slug}/suggest-release?urgency=&type=` | release suggestion |
 | `GET /api/v1/projects/{slug}/patchnotes?version=\|since=&format=md\|json&include_chores=1&draft=1&with_resolution=1` | patch notes; `draft=1` (needs `version`) previews all non-wontfix/duplicate tickets of the version with their status; `with_resolution=1` appends ` — <resolution_note>` to Markdown lines that have one. JSON items include `fixed_in` and `resolution_note` |
-| `GET, POST /api/v1/projects/{slug}/releases` · `PATCH .../releases/{v}` · `POST .../releases/{v}/ship` | releases |
+| `GET, POST /api/v1/projects/{slug}/releases` · `PATCH .../releases/{v}` · `POST .../releases/{v}/ship` | releases (`status: released` only via `.../ship`; POST/PATCH with it → 400; PATCH out of `released` needs `"reopen": true`, else 409) |
 | `GET, POST /api/v1/projects/{slug}/tickets` | filters: `status, urgency, type, release, component, assignee, tag, q, updated_since, sort, limit`. `q` is a full-text search (FTS5, porter stemming) over title, description, raw_feedback, component and tags, every word must match (or equal a ticket key); with `q` results are ordered by relevance (`sort=relevance`, the default then) and carry a `score` (bm25, higher = better); `sort=relevance\|urgency\|updated\|created\|reports` (reports = most reported first) |
 | `GET /api/v1/projects/{slug}/tickets/similar?text=&status=active\|closed\|all&limit=5` | dedupe: tickets most similar to free text (any significant term may match; stopwords and 1–2 char words dropped), ranked by bm25. Each: `key, title, status, urgency, type, target_release, score` (0..1, relative to the best hit) and `matched_terms`. `limit` 1–50; empty `text` → 400 |
 | `GET, POST /api/v1/tokens` | admin token only (else 403): list per-actor tokens (no secrets) / create `{"name"}` → 201 `{name, token, created_at}`; the token is shown only once |

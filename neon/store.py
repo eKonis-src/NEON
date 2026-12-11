@@ -404,6 +404,8 @@ class Store:
                 _choice({"status": s}, "status", RELEASE_STATUSES)
             q += f" AND status IN ({','.join('?' * len(statuses))})"
             args += statuses
+            # An open (planned/in_progress) release never has a release date; hide legacy rows that do.
+            q += " AND NOT (status IN ('planned','in_progress') AND released_at IS NOT NULL)"
         releases = [_row(r) for r in conn.execute(q, args).fetchall()]
         counts = {
             r["target_release"]: (r["total"], r["done"])
@@ -427,6 +429,11 @@ class Store:
         version = _text(payload, "version", required=True, max_len=64)
         parse_semver(version)
         status = _choice(payload, "status", RELEASE_STATUSES) or "planned"
+        if status == "released":
+            raise Invalid(f"cannot create release {version} as released; plan it and ship it with"
+                          f" 'neon release ship {version}' (POST .../releases/{version}/ship), or record"
+                          f" and ship it in one step with 'neon release ship {version} --create'"
+                          " (\"create\": true)")
         ts = db.now()
         with self.tx() as conn:
             project = self._project_row(conn, slug)
@@ -436,7 +443,7 @@ class Store:
                     "created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
                     (project["id"], version, status, _text(payload, "title", max_len=200),
                      _text(payload, "notes", max_len=50000) or "", _text(payload, "target_date", max_len=40),
-                     ts if status == "released" else None, ts, ts),
+                     None, ts, ts),
                 )
             except sqlite3.IntegrityError:
                 raise Conflict(f"release {version} already exists") from None
@@ -444,6 +451,9 @@ class Store:
             return _row(self._get_release(conn, project["id"], version))
 
     def update_release(self, slug: str, version: str, payload: dict, actor: str | None = None) -> dict:
+        reopen = payload.get("reopen", False)
+        if not isinstance(reopen, bool):
+            raise Invalid("'reopen' must be a boolean")
         with self.tx() as conn:
             project = self._project_row(conn, slug)
             rel = self._get_release(conn, project["id"], version)
@@ -452,8 +462,17 @@ class Store:
             fields = {}
             if "status" in payload:
                 fields["status"] = _choice(payload, "status", RELEASE_STATUSES, required=True)
-                if fields["status"] == "released" and not rel["released_at"]:
-                    fields["released_at"] = db.now()
+                if fields["status"] == "released":
+                    raise Invalid(f"status 'released' cannot be set by update; ship the release with"
+                                  f" 'neon release ship {version}' (POST .../releases/{version}/ship), which"
+                                  " checks unfinished tickets and bumps the project version")
+            reopening = rel["status"] == "released" and "status" in fields
+            if reopening:
+                if not reopen:
+                    raise Conflict(f"release {version} was shipped at {rel['released_at']}; moving it back to"
+                                   f" {fields['status']} clears its release date: pass reopen=true"
+                                   " (CLI: --reopen) to confirm")
+                fields["released_at"] = None
             for f, max_len in (("title", 200), ("notes", 50000), ("target_date", 40)):
                 if f in payload:
                     fields[f] = _text(payload, f, max_len=max_len)
@@ -463,10 +482,19 @@ class Store:
             conn.execute(f"UPDATE releases SET {sets}, updated_at=? WHERE id=?",
                          (*fields.values(), db.now(), rel["id"]))
             for k, v in fields.items():
-                if rel[k] != v and k != "released_at":
+                if reopening and k == "status":
+                    self._event(conn, project["id"], "release_reopened", actor, field=f"{version}.status",
+                                old=rel["status"], new=v, body=f"was released at {rel['released_at']}")
+                elif rel[k] != v and k != "released_at":
                     self._event(conn, project["id"], "release_updated", actor, field=f"{version}.{k}",
                                 old=rel[k] if k != "notes" else None, new=v if k != "notes" else None)
-            return _row(self._get_release(conn, project["id"], version))
+            release = _row(self._get_release(conn, project["id"], version))
+            if reopening:
+                release["warnings"] = []
+                if project["version"] == version:
+                    release["warnings"].append(f"project version stays at {version}; set it with project"
+                                               " update if needed")
+            return release
 
     def ship_release(self, slug: str, version: str, payload: dict, actor: str | None = None) -> dict:
         """Mark a release as shipped, bump the project version, optionally carry over unfinished work."""
