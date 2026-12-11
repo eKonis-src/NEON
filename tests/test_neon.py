@@ -362,7 +362,7 @@ class TestHTTP(unittest.TestCase):
                               {"title": "x", "type": "bug", "urgency": "P1", "target_release": "0.0.1"})
         self.assertEqual((status, t["key"]), (201, "WEB-1"))
         self.assertEqual(self.call("POST", "/api/v1/tickets/WEB-1/comments", {"body": "hi"})[1]["comments"][0]
-                         ["actor"], "tester")
+                         ["actor"], "admin (via tester)")  # NEON-9: actor derived from token
         self.assertEqual(self.call("PATCH", "/api/v1/tickets/web-1", {"status": "done"})[1]["status"], "done")
         status, md = self.call("GET", "/api/v1/projects/web/patchnotes?version=0.0.1")
         self.assertIn("- x (WEB-1)", md)

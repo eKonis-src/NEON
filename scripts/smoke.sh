@@ -23,6 +23,12 @@ step ship-unknown;  { neon release ship 9.9.9 2>&1 || true; } | grep -q 'HTTP 40
 step ship;          neon release ship 1.0.1 | grep -q '"project_version": "1.0.1"'
 step patchnotes;    neon patchnotes --version 1.0.1 | grep -q 'Crash on save (SMK-1)'
 step updates;       neon updates --since 1h | grep -q release_shipped
+step token-create;  BOT=$(neon token create smoke-bot | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+step token-actor;   NEON_TOKEN=$BOT neon ticket comment SMK-1 "via token" >/dev/null
+                    neon ticket history SMK-1 | grep -q '"actor": "smoke-bot (via smoke)"'
+step token-403;     { NEON_TOKEN=$BOT neon token list 2>&1 || true; } | grep -q 'HTTP 403'
+step token-revoke;  neon token revoke smoke-bot | grep -q '"active": false'
+                    { NEON_TOKEN=$BOT neon summary 2>&1 || true; } | grep -q 'HTTP 401'
 step backup;        python3 -m neon.backup run | grep -q sha256
 step readiness;     neon health | grep -q '"status": "ok"'
 step verify-backup; BK=("$NEON_BACKUP_DIR"/neon-*.db.gz); python3 -m neon.backup verify "${BK[0]}" | grep -q '"ok": true'

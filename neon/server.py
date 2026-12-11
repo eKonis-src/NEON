@@ -4,8 +4,11 @@
 
 Unauthenticated: GET /healthz, /readyz, /version, and /metrics unless NEON_METRICS_TOKEN is set
 (then /metrics needs `Authorization: Bearer` with that token or NEON_TOKEN).
-Everything under /api/v1 requires `Authorization: Bearer $NEON_TOKEN`.
-The acting user/agent is taken from the `X-Neon-Actor` header and recorded in the audit log.
+Everything under /api/v1 requires `Authorization: Bearer <token>`: the admin token ($NEON_TOKEN)
+or an active per-actor token (see /api/v1/tokens, admin only). The actor recorded in the audit
+log is derived from the token (its name, or `admin`); an `X-Neon-Actor` header that differs is
+kept only as an annotation: "alice (via claude)". Without NEON_TOKEN (localhost dev) the header,
+or "anonymous", is recorded as before.
 """
 from __future__ import annotations
 
@@ -25,7 +28,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from . import __version__, health
 from .backup import last_backup
 from .config import Config
-from .store import NeonError, Store
+from .store import TOKEN_PREFIX, NeonError, Store
 
 log = logging.getLogger("neon")
 
@@ -38,6 +41,10 @@ def route(method: str, pattern: str):
         ROUTES.append((method, re.compile(f"^{pattern}$"), fn.__name__))
         return fn
     return deco
+
+
+class Forbidden(NeonError):
+    status = 403
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -85,9 +92,20 @@ class Handler(BaseHTTPRequestHandler):
         return header[7:] if header.startswith("Bearer ") else ""
 
     def _authorized(self) -> bool:
+        """Sets self._identity to 'admin' or the per-actor token name; False if unauthorised."""
         if not self.cfg.token:
             return True
-        return hmac.compare_digest(self._bearer().encode(), self.cfg.token.encode())
+        supplied = self._bearer()
+        if hmac.compare_digest(supplied.encode(), self.cfg.token.encode()):
+            self._identity, self._is_admin = "admin", True
+            return True
+        if supplied.startswith(TOKEN_PREFIX):
+            self._identity = self.store.authenticate_token(supplied)
+        return self._identity is not None
+
+    def _require_admin(self):
+        if self.cfg.token and not self._is_admin:
+            raise Forbidden("token management requires the admin token (NEON_TOKEN)")
 
     def _metrics_authorized(self) -> bool:
         """/metrics is open unless NEON_METRICS_TOKEN is set; then it or NEON_TOKEN is required."""
@@ -101,12 +119,19 @@ class Handler(BaseHTTPRequestHandler):
 
     @property
     def actor(self) -> str:
-        return (self.headers.get("X-Neon-Actor") or "anonymous")[:100]
+        claimed = self.headers.get("X-Neon-Actor")
+        if self._identity is None:  # auth disabled (no NEON_TOKEN): trust the header as before
+            return (claimed or "anonymous")[:100]
+        if claimed and claimed != self._identity:
+            return f"{self._identity} (via {claimed})"[:100]
+        return self._identity
 
     def _dispatch(self, method: str):
         start = time.monotonic()
         self._status = 500
         self._body_read = False
+        self._identity: str | None = None
+        self._is_admin = False
         url = urlparse(self.path)
         path = url.path.rstrip("/") or "/"
         self.query = {k: v[-1] for k, v in parse_qs(url.query).items()}
@@ -134,8 +159,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.close_connection = True  # unread body would corrupt the keep-alive stream
             self.store.close()  # one short-lived connection per request thread
             if path not in ("/healthz",):
+                actor = self.actor if self._identity else self.headers.get("X-Neon-Actor", "-")
                 log.info('%s %s %s %d %.1fms actor=%s', self.client_address[0], method, self.path,
-                         self._status, (time.monotonic() - start) * 1000, self.headers.get("X-Neon-Actor", "-"))
+                         self._status, (time.monotonic() - start) * 1000, actor)
 
     def do_GET(self):
         self._dispatch("GET")
@@ -276,6 +302,27 @@ class Handler(BaseHTTPRequestHandler):
     @route("GET", f"/api/v1/tickets/{SEG}/events")
     def ticket_events(self, key):
         self._send(200, self.store.events(key=key, since=self.query.get("since"), limit=self.query.get("limit")))
+
+    # ------------------------------------------------------------- api tokens (admin only)
+    @route("GET", "/api/v1/tokens")
+    def tokens_list(self):
+        self._require_admin()
+        self._send(200, self.store.list_tokens())
+
+    @route("POST", "/api/v1/tokens")
+    def tokens_create(self):
+        self._require_admin()
+        self._send(201, self.store.create_token(self._json_body(), self.actor))
+
+    @route("POST", f"/api/v1/tokens/{SEG}/revoke")
+    def token_revoke(self, name):
+        self._require_admin()
+        self._send(200, self.store.revoke_token(name, self.actor))
+
+    @route("POST", f"/api/v1/tokens/{SEG}/rotate")
+    def token_rotate(self, name):
+        self._require_admin()
+        self._send(200, self.store.rotate_token(name, self.actor))
 
 
 class Server(ThreadingHTTPServer):

@@ -223,6 +223,14 @@ def build_parser() -> argparse.ArgumentParser:
     rs.add_argument("--notes")
     rs.add_argument("--create", action="store_true", help="create the release if it does not exist yet")
 
+    tk = sub.add_parser("token", help="per-actor API tokens (needs the admin token)").add_subparsers(
+        dest="action", required=True)
+    tk.add_parser("list")
+    for name, hlp in (("create", "create a token; the secret is printed only once"),
+                      ("revoke", "revoke a token (it stops working; the row is kept)"),
+                      ("rotate", "issue a new secret; the old one stops working")):
+        tk.add_parser(name, help=hlp).add_argument("name")
+
     pn = sub.add_parser("patchnotes", help="generate patch notes")
     g = pn.add_mutually_exclusive_group(required=True)
     g.add_argument("--version")
@@ -319,6 +327,12 @@ def run(argv=None) -> object:
         if args.force:
             body["force"] = True
         return c.request("POST", f"{base}/{_q(args.version)}/ship", body)
+    if cmd == "token":
+        if action == "list":
+            return c.request("GET", "/api/v1/tokens")
+        if action == "create":
+            return c.request("POST", "/api/v1/tokens", {"name": args.name})
+        return c.request("POST", f"/api/v1/tokens/{_q(args.name)}/{action}", {})
     if cmd == "patchnotes":
         if args.draft and not args.version:
             raise SystemExit("neon: patchnotes --draft requires --version")
