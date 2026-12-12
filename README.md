@@ -165,6 +165,9 @@ neon ticket show APP-12 / history APP-12
 #   lists (ticket list/similar/history, updates, project/release/token list) print an aligned table
 #   on a terminal and JSON when piped; force either with --format table|json or NEON_FORMAT=table|json
 neon ticket create --title ... --type bug --urgency P1 --release 1.0.1   # or --json - for a full payload
+#   --json keys are API field names (target_release, ai_rationale, raw_feedback, resolution_note...) or
+#   the flag names (release, rationale, feedback, resolution, fixed-in...); flags override the JSON;
+#   unknown keys are refused by the server (HTTP 400 naming them, with a "did you mean" hint)
 neon ticket update APP-12 --status done --fixed-in a1b2c3 --resolution "Saving large files no longer crashes"
                                                 # create/update print warnings to stderr (also in the JSON "warnings" list),
                                                 # e.g. done without target_release or without fixed_in; the write still happens
@@ -231,6 +234,12 @@ per-actor token (unknown or revoked → 401). The audit-log actor is derived fro
 | `POST /api/v1/tickets/{key}/claim` | `{"assignee"?, "comment"?, "expected_version"?}`: atomic claim. Succeeds (200, `status: in_progress`, `assignee` set) only if the ticket is `open` and unassigned, or already assigned to the same assignee (idempotent; a blocked/in_review holder keeps its status); otherwise **409** and nothing changes. Of concurrent claims exactly one wins. `assignee` defaults to the per-actor token's name (admin token / no auth: `X-Neon-Actor`). Honours `If-Match` (412) |
 | `POST /api/v1/tickets/{key}/links` · `POST .../links/remove` | `{"to": "KEY", "kind": "relates\|blocks\|regression_of\|duplicate_of"}`: add (201; 409 if it exists) / remove a link. `duplicate_of` must stay in the same project and mirrors the ticket's `duplicate_of` field; `relates` is symmetric |
 | `POST /api/v1/tickets/{key}/reports` | `{"feedback": "...", "source": "...", "reporter": "..."}` (feedback required): another report of the same issue. Increments `report_count`, bumps `updated_at`, logs a `report` event (body = feedback, field = source, new_value = reporter); returns the ticket (201) |
+
+**Strict payloads.** Every write route accepts only its documented fields. Unknown or misspelled
+keys are a **400** that names each of them, with a hint where one is obvious (`'urgancy' (did you mean
+'urgency'?)`, `'release' (use 'target_release')`, `'version' (read-only; use 'expected_version')`), and
+nothing is written; all missing required fields are reported in the same error. The error body has,
+besides `error`, `unknown_fields`, `missing_fields`, `field_hints` and `allowed_fields`.
 
 Ticket writes (create, update, comment) return the ticket plus a `warnings` list (always present, possibly
 empty) of non-blocking hints: a `done` ticket without `target_release` (or with `backlog`) won't appear in

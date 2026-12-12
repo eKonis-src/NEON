@@ -175,6 +175,9 @@ neon -p <slug> --actor claude ticket create --json - <<'JSON'
 JSON
 ```
 
+- Use exactly these field names (the CLI also accepts its flag names: `release`, `rationale`,
+  `feedback`). Any other key is refused with HTTP 400 naming it; fix the key and resend, nothing
+  was filed.
 - Title: concrete symptom or outcome, ≤ 80 chars, no "Bug:" prefix.
 - `raw_feedback` is always the original text, unedited — it is the evidence.
 - `ai_rationale` explains type, urgency and release in one or two sentences each.
