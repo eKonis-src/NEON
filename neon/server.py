@@ -259,7 +259,8 @@ class Handler(BaseHTTPRequestHandler):
     @route("GET", f"/api/v1/projects/{SEG}/events")
     def project_events(self, slug):
         q = self.query
-        self._send(200, self.store.events(slug, since=q.get("since"), limit=q.get("limit")))
+        self._send(200, self.store.events(slug, since=q.get("since"), after_id=q.get("after_id"),
+                                          limit=q.get("limit")))
 
     @route("GET", f"/api/v1/projects/{SEG}/suggest-release")
     def project_suggest(self, slug):
@@ -336,7 +337,9 @@ class Handler(BaseHTTPRequestHandler):
 
     @route("GET", f"/api/v1/tickets/{SEG}/events")
     def ticket_events(self, key):
-        self._send(200, self.store.events(key=key, since=self.query.get("since"), limit=self.query.get("limit")))
+        q = self.query
+        self._send(200, self.store.events(key=key, since=q.get("since"), after_id=q.get("after_id"),
+                                          limit=q.get("limit")))
 
     # ------------------------------------------------------------- api tokens (admin only)
     @route("GET", "/api/v1/tokens")
