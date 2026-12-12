@@ -166,6 +166,18 @@ class TestClientModulesComplete(unittest.TestCase):
                 self.assertIn(dep, client_setup.CLIENT_MODULES, f"{name} imports {dep}")
 
 
+class TestEmptyConfigEnv(unittest.TestCase):
+    def test_empty_neon_config_means_default_path(self):
+        """NEON_CONFIG="" (e.g. `NEON_CONFIG= neon ...`) must not make the config path the current directory."""
+        import importlib
+        with mock.patch.dict(os.environ, {"NEON_CONFIG": ""}):
+            try:
+                path = importlib.reload(cli).CONFIG_PATH
+            finally:
+                importlib.reload(cli)
+        self.assertTrue(path.endswith(os.path.join(".config", "neon", "config.json")), path)
+
+
 class TestSetupCommand(ClientSetupCase):
     public_url = "https://neon.example.com"
 

@@ -135,7 +135,7 @@ def main(argv=None) -> int:
     p.add_argument("--prefix", default=os.environ.get("NEON_CLIENT_PREFIX", os.path.join(home, ".local/share/neon")))
     p.add_argument("--bin-dir", default=os.environ.get("NEON_BIN_DIR", os.path.join(home, ".local/bin")))
     p.add_argument("--skills-dir", default=os.path.join(home, ".claude", "skills"))
-    p.add_argument("--config", default=os.environ.get("NEON_CONFIG", os.path.join(home, ".config/neon/config.json")))
+    p.add_argument("--config", default=os.environ.get("NEON_CONFIG") or os.path.join(home, ".config/neon/config.json"))
     args = p.parse_args(argv)
     try:
         url = parse_public_url(args.url, parse_flag(os.environ.get("NEON_ALLOW_INSECURE_HTTP")), name="--url")
