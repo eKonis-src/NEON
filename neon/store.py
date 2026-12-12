@@ -337,6 +337,15 @@ def _expected_version(payload: dict) -> int | None:
     return value
 
 
+def _flag(payload: dict, field: str) -> bool:
+    value = payload.get(field, False)
+    if value is None:
+        return False
+    if not isinstance(value, bool):
+        raise Invalid(f"'{field}' must be true or false")
+    return value
+
+
 def _confidence(payload: dict):
     if payload.get("confidence") is None:
         return None
@@ -986,12 +995,18 @@ class Store:
 
     def update_ticket(self, key: str, payload: dict, actor: str | None = None, *,
                       if_match: set[int] | None = None,
-                      guard: Callable[[sqlite3.Row, dict], None] | None = None) -> dict:
+                      guard: Callable[[sqlite3.Row, dict], None] | None = None,
+                      caller: str | None = None) -> dict:
         """Partial update. Optimistic concurrency (NEON-59): `expected_version` in the payload, or
         `if_match` (versions from an HTTP If-Match header), must name the ticket's current version or
         StaleVersion is raised and nothing changes. `add_tags` / `remove_tags` edit the tag set
         atomically. `guard(row, updates)` may raise to veto the write
-        (or adjust `updates`). All checks run inside the write tx."""
+        (or adjust `updates`). All checks run inside the write tx.
+
+        Claims (NEON-88): changing the assignee of an `in_progress` ticket held by someone other than
+        `caller` (the caller's own name; defaults to `actor`) is a takeover: Conflict unless the
+        payload has `"force": true`, and then a `claim_taken_over` event records old and new holder.
+        Admin tokens are no exception."""
         updates: dict[str, Any] = {}
         simple = {"title": 200, "description": 50000, "component": 100, "assignee": 200,
                   "reporter": 200, "source": 200, "ai_rationale": 10000, "duplicate_of": 30,
@@ -1021,6 +1036,8 @@ class Store:
         if if_match is not None:
             expected = if_match if expected is None else expected & if_match
         comment = _text(payload, "comment", max_len=20000)
+        force = _flag(payload, "force")
+        caller = caller or actor
         if not updates and not comment and add_tags is None and remove_tags is None:
             raise Invalid("nothing to update")
         with self.tx() as conn:
@@ -1038,6 +1055,13 @@ class Store:
             changed = {k: v for k, v in updates.items() if row[k] != v}
             if "target_release" in changed:
                 self._check_target(conn, row["project_id"], changed["target_release"])
+            holder = row["assignee"]
+            takeover = ("assignee" in changed and row["status"] == "in_progress" and bool(holder)
+                        and holder != caller)
+            if takeover and not force:
+                raise Conflict(f"{row['key']} is in progress and claimed by {holder}; changing its assignee"
+                               " would take it over: resend with \"force\": true (CLI: --steal) if that is"
+                               " intended")
             target = None
             if "status" in changed or "duplicate_of" in changed:
                 dup = changed.get("duplicate_of", row["duplicate_of"])
@@ -1065,6 +1089,10 @@ class Store:
                     self._event(conn, row["project_id"], "ticket_updated", actor, ticket_id=row["id"], field=k,
                                 old=None if long else row[k], new=None if long else v,
                                 body=f"cleared on reopen; was: {row[k]}" if cleared else None)
+                if takeover:
+                    self._event(conn, row["project_id"], "claim_taken_over", actor, ticket_id=row["id"],
+                                field="assignee", old=holder, new=changed["assignee"],
+                                body=f"claim taken over from {holder} by {changed['assignee'] or 'nobody'}")
                 if target is not None:
                     self._duplicate_linked(conn, target, row["key"], actor)
                 if "duplicate_of" in changed:
@@ -1109,7 +1137,7 @@ class Store:
         return out
 
     def claim_ticket(self, key: str, payload: dict, actor: str | None = None, *,
-                     if_match: set[int] | None = None) -> dict:
+                     if_match: set[int] | None = None, caller: str | None = None) -> dict:
         """Atomically take a ticket (NEON-59): succeeds only if it is open and unassigned, or already
         assigned to the same assignee and still active; then status -> in_progress, assignee set.
         Otherwise Conflict (409) and nothing changes. Of N concurrent claims exactly one wins."""
@@ -1123,7 +1151,8 @@ class Store:
 
         def claimable(row: sqlite3.Row, updates: dict) -> None:
             if row["assignee"] and row["assignee"] != assignee:
-                raise Conflict(f"{row['key']} is already claimed by {row['assignee']} (status {row['status']})")
+                raise Conflict(f"{row['key']} is already claimed by {row['assignee']} (status {row['status']});"
+                               " `ticket update --assignee NAME --steal` takes it over")
             if row["assignee"] == assignee and row["status"] in ACTIVE_STATUSES:
                 if row["status"] != "open":
                     updates.pop("status", None)  # re-claim by the holder: don't undo blocked/in_review
@@ -1131,7 +1160,7 @@ class Store:
             if row["status"] != "open":
                 raise Conflict(f"{row['key']} is not open (status {row['status']}); only open tickets can be claimed")
 
-        return self.update_ticket(key, update, actor, if_match=if_match, guard=claimable)
+        return self.update_ticket(key, update, actor, if_match=if_match, guard=claimable, caller=caller)
 
     @staticmethod
     def _link_payload(payload: dict) -> tuple[str, str]:
