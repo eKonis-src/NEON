@@ -49,6 +49,17 @@ def parse_webhook_timeout(raw: str | None) -> float:
     return value
 
 
+def parse_positive(name: str, raw: str | None, default: str, kind=float):
+    """A positive number from the environment (NEON_REQUEST_TIMEOUT, NEON_MAX_CONNECTIONS)."""
+    try:
+        value = kind(raw or default)
+    except ValueError:
+        raise ValueError(f"{name} must be a positive number (got {raw!r})") from None
+    if value <= 0:
+        raise ValueError(f"{name} must be positive (got {raw!r})")
+    return value
+
+
 @dataclass(frozen=True)
 class Config:
     host: str
@@ -64,6 +75,8 @@ class Config:
     webhook_min_urgency: str = "P1"
     webhook_timeout: float = 5.0
     web_dir: str | None = DEFAULT_WEB_DIR  # web UI served at / (None: disabled)
+    request_timeout: float = 30.0  # seconds a connection may stay idle / mid-request (NEON-42)
+    max_connections: int = 64  # concurrent connections; more get 503 (NEON-42)
 
     @classmethod
     def from_env(cls, env=os.environ, *, webhooks: bool = True) -> "Config":
@@ -83,4 +96,6 @@ class Config:
             webhook_min_urgency=parse_webhook_min_urgency(env.get("NEON_WEBHOOK_MIN_URGENCY")) if webhooks else "P1",
             webhook_timeout=parse_webhook_timeout(env.get("NEON_WEBHOOK_TIMEOUT")) if webhooks else 5.0,
             web_dir=parse_web_dir(env.get("NEON_WEB_DIR")),
+            request_timeout=parse_positive("NEON_REQUEST_TIMEOUT", env.get("NEON_REQUEST_TIMEOUT"), "30"),
+            max_connections=parse_positive("NEON_MAX_CONNECTIONS", env.get("NEON_MAX_CONNECTIONS"), "64", int),
         )
