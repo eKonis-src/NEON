@@ -205,6 +205,9 @@ then `~/.config/neon/config.json`.
 All JSON. `/api/v1/*` requires `Authorization: Bearer <token>`: the admin token or an active
 per-actor token (unknown or revoked → 401). The audit-log actor is derived from the token
 (`admin` or the token's name). A differing `X-Neon-Actor` header is added as `<name> (via <header>)`.
+Text is validated before it is stored: a NUL byte (in the body, query string or path) or a lone UTF-16
+surrogate (`"\ud800"`) anywhere in a JSON body → 400 (`invalid character ... NUL byte` /
+`invalid unicode ...`); other control characters except tab, newline and carriage return are stripped.
 
 | method & path | |
 |---|---|
