@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Install or upgrade NEON on this host (idempotent). Run from the repo root:
-#   sudo ./scripts/install.sh
+#   sudo ./scripts/install.sh [--public-url https://neon.example.com]
 # - code       -> /opt/neon            (CLI symlinked to /usr/local/bin/neon)
 # - database   -> /var/lib/neon/neon.db
 # - backups    -> /var/backups/neon     (every 6h via neon-backup.timer)
@@ -8,16 +8,39 @@
 # - client cfg -> ~$SUDO_USER/.config/neon/config.json (per-actor token named after the user,
 #                 NEON_CLIENT_TOKEN_NAME overrides; the admin token is never copied there)
 # - skills     -> ~$SUDO_USER/.claude/skills/neon-*
+# --public-url URL  (NEON-84) records NEON_PUBLIC_URL in /etc/neon/neon.env (https:// required unless
+#                   loopback or NEON_ALLOW_INSECURE_HTTP=1), writes a ready /etc/neon/Caddyfile and
+#                   prints the reverse-proxy steps. NEON itself stays on 127.0.0.1; Caddy is not installed.
 set -euo pipefail
 
-[[ $EUID -eq 0 ]] || { echo "run with sudo" >&2; exit 1; }
+usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; }
+PUBLIC_URL=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --public-url) [[ $# -ge 2 ]] || { echo "--public-url needs a URL" >&2; exit 2; }; PUBLIC_URL="$2"; shift 2 ;;
+    --public-url=*) PUBLIC_URL="${1#*=}"; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "unknown option: $1 (see --help)" >&2; exit 2 ;;
+  esac
+done
+
 REPO="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+command -v python3 >/dev/null || { echo "python3 is required" >&2; exit 1; }
+python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' || { echo "python >= 3.10 required" >&2; exit 1; }
+if [[ -n $PUBLIC_URL ]]; then  # validate before touching anything
+  PUBLIC_URL="$(PYTHONPATH="$REPO" python3 -c '
+import sys
+from neon.config import parse_flag, parse_public_url
+try:
+    print(parse_public_url(sys.argv[1], parse_flag(sys.argv[2])))
+except ValueError as e:
+    sys.exit(f"install.sh: {e}")' "$PUBLIC_URL" "${NEON_ALLOW_INSECURE_HTTP:-}")"
+fi
+
+[[ $EUID -eq 0 ]] || { echo "run with sudo" >&2; exit 1; }
 TARGET_USER="${SUDO_USER:-${NEON_CLIENT_USER:-root}}"
 TARGET_HOME="$(getent passwd "$TARGET_USER" | cut -d: -f6)"
 PREFIX=/opt/neon
-
-command -v python3 >/dev/null || { echo "python3 is required" >&2; exit 1; }
-python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' || { echo "python >= 3.10 required" >&2; exit 1; }
 
 echo "==> user and directories"
 id neon &>/dev/null || useradd --system --home-dir /var/lib/neon --shell /usr/sbin/nologin neon
@@ -38,6 +61,24 @@ if [[ ! -f /etc/neon/neon.env ]]; then
   TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
   sed "s|^NEON_TOKEN=.*|NEON_TOKEN=$TOKEN|" "$REPO/deploy/neon.env.example" > /etc/neon/neon.env
   echo "    generated new API token"
+fi
+if [[ -n $PUBLIC_URL ]]; then
+  python3 - /etc/neon/neon.env "$PUBLIC_URL" <<'PY'
+import re, sys
+path, url = sys.argv[1:]
+out, done = [], False
+for line in open(path).read().splitlines():
+    if re.match(r"#?\s*NEON_PUBLIC_URL=", line):
+        if not done:
+            out.append(f"NEON_PUBLIC_URL={url}")
+            done = True
+        continue
+    out.append(line)
+if not done:
+    out.append(f"NEON_PUBLIC_URL={url}")
+open(path, "w").write("\n".join(out) + "\n")
+PY
+  echo "    NEON_PUBLIC_URL=$PUBLIC_URL"
 fi
 chown root:neon /etc/neon/neon.env; chmod 0640 /etc/neon/neon.env
 # runtime config, not in the repo
@@ -131,5 +172,24 @@ PY
   done
 fi
 
+if [[ -n ${NEON_PUBLIC_URL:-} ]]; then
+  SITE="${NEON_PUBLIC_URL#*://}"
+  echo "==> remote access via $NEON_PUBLIC_URL"
+  if [[ $NEON_PUBLIC_URL == https://* ]]; then
+    sed "s|^neon\.example\.com {|$SITE {|" "$REPO/deploy/caddy/Caddyfile" > /etc/neon/Caddyfile
+    chmod 0644 /etc/neon/Caddyfile
+    cat <<EOF
+    NEON listens on 127.0.0.1:${NEON_PORT} only. Put a TLS reverse proxy in front (not installed here):
+      1. DNS: point ${SITE%%:*} at this server and open ports 80 and 443
+      2. install Caddy (https://caddyserver.com/docs/install), e.g. sudo apt install caddy
+      3. sudo install -m 0644 /etc/neon/Caddyfile /etc/caddy/Caddyfile && sudo systemctl reload caddy
+      4. check from another machine: curl -fsS $NEON_PUBLIC_URL/healthz
+    Tailscale instead of Caddy: sudo tailscale serve --bg ${NEON_PORT}
+    (then use https://<machine>.<tailnet>.ts.net as --public-url). Details: README "Remote access".
+EOF
+  fi
+fi
+
 echo "==> done"
+echo "    web UI: ${NEON_PUBLIC_URL:-http://127.0.0.1:${NEON_PORT}}/  (neon ui prints a signed-in link)"
 sudo -u "$TARGET_USER" /usr/local/bin/neon health || true
