@@ -28,7 +28,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from . import __version__, health
 from .backup import last_backup
 from .config import Config
-from .store import TOKEN_PREFIX, NeonError, Store
+from .store import TOKEN_PREFIX, NeonError, StaleVersion, Store
 from .webhooks import WebhookDispatcher
 
 log = logging.getLogger("neon")
@@ -48,6 +48,18 @@ class Forbidden(NeonError):
     status = 403
 
 
+class PreconditionFailed(NeonError):
+    status = 412
+
+
+ETAG_RE = re.compile(r'^(?:W/)?"?(\d+)"?$')
+
+
+def etag(ticket: dict) -> str:
+    """A ticket's ETag is its integer `version` (NEON-59), quoted: "7"."""
+    return f'"{ticket["version"]}"'
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = f"neon/{__version__}"
     sys_version = ""
@@ -60,7 +72,8 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):  # silence default stderr logging; we log in _dispatch
         pass
 
-    def _send(self, status: int, body, content_type="application/json; charset=utf-8"):
+    def _send(self, status: int, body, content_type="application/json; charset=utf-8",
+              headers: dict | None = None):
         if isinstance(body, (dict, list)):
             data = json.dumps(body, ensure_ascii=False, indent=None).encode()
         else:
@@ -69,6 +82,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(data)
@@ -310,13 +325,47 @@ class Handler(BaseHTTPRequestHandler):
         q = self.query
         self._send(200, self.store.similar_tickets(slug, q.get("text"), status=q.get("status"), limit=q.get("limit")))
 
+    def _if_match(self) -> set[int] | None:
+        """Versions named by If-Match; None when absent or `*` (any current ticket matches)."""
+        raw = (self.headers.get("If-Match") or "").strip()
+        if not raw or raw == "*":
+            return None
+        versions = set()
+        for tag in raw.split(","):
+            m = ETAG_RE.match(tag.strip())
+            if not m:
+                raise PreconditionFailed(f"If-Match {tag.strip()!r} is not a NEON ticket ETag"
+                                         " (use the ETag header or the ticket's version, e.g. \"7\")")
+            versions.add(int(m.group(1)))
+        return versions
+
+    def _conditional(self, fn, key, *args, **kw):
+        """Run a ticket write with If-Match; a stale If-Match is 412, a stale expected_version 409."""
+        if_match = self._if_match()
+        try:
+            ticket = fn(key, *args, if_match=if_match, **kw)
+        except StaleVersion as e:
+            if if_match is None:
+                raise
+            raise PreconditionFailed(str(e)) from None
+        self._send(200, ticket, headers={"ETag": etag(ticket)})
+
     @route("GET", f"/api/v1/tickets/{SEG}")
     def ticket_get(self, key):
-        self._send(200, self.store.get_ticket(key))
+        ticket = self.store.get_ticket(key)
+        self._send(200, ticket, headers={"ETag": etag(ticket)})
 
     @route("PATCH", f"/api/v1/tickets/{SEG}")
     def ticket_update(self, key):
-        self._send(200, self.store.update_ticket(key, self._json_body(), self.actor))
+        self._conditional(self.store.update_ticket, key, self._json_body(), self.actor)
+
+    @route("POST", f"/api/v1/tickets/{SEG}/claim")
+    def ticket_claim(self, key):
+        body = self._json_body()
+        if not body.get("assignee"):  # default: the per-actor token's name, else X-Neon-Actor
+            claimed = (self.headers.get("X-Neon-Actor") or "").strip()[:200]
+            body["assignee"] = (self._identity if self._identity not in (None, "admin") else claimed) or self.actor
+        self._conditional(self.store.claim_ticket, key, body, self.actor)
 
     @route("POST", f"/api/v1/tickets/{SEG}/comments")
     def ticket_comment(self, key):

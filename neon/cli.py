@@ -157,6 +157,13 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "update":
             tp.add_argument("key")
             tp.add_argument("--comment")
+            tp.add_argument("--expect-version", "--if-unchanged", dest="expect_version", type=int,
+                            metavar="VERSION", help="only apply if the ticket is still at this version (from"
+                            " `ticket show`); otherwise fail with HTTP 409 and change nothing")
+            tp.add_argument("--add-tag", action="append", metavar="TAG",
+                            help="add tag(s) without resending the list (repeatable, or comma separated)")
+            tp.add_argument("--remove-tag", action="append", metavar="TAG",
+                            help="remove tag(s) without resending the list (repeatable, or comma separated)")
         tp.add_argument("--title")
         tp.add_argument("--description")
         tp.add_argument("--feedback", help="the original, verbatim feedback")
@@ -179,6 +186,12 @@ def build_parser() -> argparse.ArgumentParser:
         tp.add_argument("--json", dest="json_payload", metavar="FILE",
                         help="read the full payload as JSON from FILE or '-' (flags override)")
     t.add_parser("show").add_argument("key")
+    cl = t.add_parser("claim", help="atomically take an open, unassigned ticket: status in_progress +"
+                                    " assignee; fails (HTTP 409) if someone else holds it or it isn't open")
+    cl.add_argument("key")
+    cl.add_argument("--assignee", help="who takes it (default: the token's name, else --actor)")
+    cl.add_argument("--comment")
+    cl.add_argument("--expect-version", "--if-unchanged", dest="expect_version", type=int, metavar="VERSION")
     t.add_parser("history").add_argument("key")
     cm = t.add_parser("comment")
     cm.add_argument("key")
@@ -314,12 +327,19 @@ def run(argv=None) -> object:
         return c.request("PATCH", f"/api/v1/projects/{need_project(args.slug)}", body)
     if cmd == "ticket":
         if action in ("create", "update"):
-            body = _payload(args, {**TICKET_FIELDS, "comment": "comment"})
+            body = _payload(args, {**TICKET_FIELDS, "comment": "comment", "expect_version": "expected_version"})
             if action == "create":
                 return c.request("POST", f"/api/v1/projects/{need_project()}/tickets", body)
+            for arg, field in (("add_tag", "add_tags"), ("remove_tag", "remove_tags")):
+                if getattr(args, arg):
+                    body[field] = [t.strip() for v in getattr(args, arg) for t in v.split(",") if t.strip()]
             return c.request("PATCH", f"/api/v1/tickets/{_q(args.key)}", body)
         if action == "show":
             return c.request("GET", f"/api/v1/tickets/{_q(args.key)}")
+        if action == "claim":
+            body = _payload(args, {"assignee": "assignee", "comment": "comment",
+                                   "expect_version": "expected_version"})
+            return c.request("POST", f"/api/v1/tickets/{_q(args.key)}/claim", body)
         if action == "history":
             return c.request("GET", f"/api/v1/tickets/{_q(args.key)}/events")
         if action == "comment":

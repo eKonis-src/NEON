@@ -68,6 +68,14 @@ step resolution;    neon patchnotes --version 1.0.1 --with-resolution | grep -q 
 step attention;     neon ticket create --title "Unplanned" --type bug --urgency P2 >/dev/null
                     neon summary --stale-days 30 | grep -q '"no_release": 1'
 step attention-bad; [[ $(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $NEON_TOKEN" "$NEON_URL/api/v1/projects/smoke/summary?stale_days=0") == 400 ]]
+step claim;         neon ticket claim SMK-4 | grep -q '"assignee": "smoke"'
+                    { neon ticket claim SMK-4 --assignee other 2>&1 || true; } | grep -q 'HTTP 409: .*claimed by smoke'
+step tag-edit;      neon ticket update SMK-4 --add-tag a,b --add-tag c | grep -A4 '"tags"' | grep -q '"c"'
+                    neon ticket update SMK-4 --remove-tag a | grep -A1 '"tags"' | grep -q '"b"'
+step if-unchanged;  { neon ticket update SMK-4 --title nope --if-unchanged 1 2>&1 || true; } | grep -q 'HTTP 409: .*has changed'
+step if-match;      [[ $(curl -s -o /dev/null -w '%{http_code}' -X PATCH -H "Authorization: Bearer $NEON_TOKEN" -H 'If-Match: "1"' \
+                      -H 'Content-Type: application/json' -d '{"title":"nope"}' "$NEON_URL/api/v1/tickets/SMK-4") == 412 ]]
+                    curl -fsS -D - -o /dev/null -H "Authorization: Bearer $NEON_TOKEN" "$NEON_URL/api/v1/tickets/SMK-4" | grep -qi '^etag: "'
 step webhook-ship;  hooked 'smoke 1.0.1 shipped'
 step updates;       neon updates --since 1h | grep -q release_shipped
 step token-create;  BOT=$(neon token create smoke-bot | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
