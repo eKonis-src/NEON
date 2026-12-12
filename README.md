@@ -96,8 +96,8 @@ Check a client's setup with `neon whoami`: it prints who the server sees you as 
 `token_name`, `auth`: `admin` / `token` / `none`, `is_admin`), the server version and the URL and
 default project in use. A 401 means the token is missing, wrong or revoked.
 
-Names are 1–40 characters: lowercase letters, digits, `.`, `_`, `-` (`admin` and `anonymous`
-are reserved).
+Names are 1–40 characters: lowercase letters, digits, `.`, `_`, `-` (`admin`, `anonymous`, `me`
+and `none` are reserved).
 
 ```bash
 neon token list                  # names, created_at/by, last_used_at (updated at most once a minute), revoked_at
@@ -164,6 +164,11 @@ neon ticket list --urgency P0,P1 -q "login"     # filter + search
 neon ticket similar --text "search takes forever on big projects" [--status active|closed|all] [--limit 5]
                                                 # dedupe: top-N similar tickets, score 0..1 + matched_terms (--text - reads stdin)
 neon ticket list --since 7d --sort updated
+neon mine [--status active] [--brief]           # my active tickets across all projects, most urgent first
+                                                # ("me" = your token's name; with the admin token, --actor / NEON_ACTOR)
+neon ticket list --assignee me                  # --assignee takes a comma list; 'me' = you, 'none' = unassigned
+neon ticket list --all-projects --urgency P0    # every project (also the default when no project is configured);
+                                                # each ticket carries its "project" slug
 neon ticket list --status active --sort reports --brief   # most reported first (report_count DESC)
 neon ticket show APP-12 / history APP-12
 #   lists (ticket list/similar/history, updates, project/release/token list) print an aligned table
@@ -183,6 +188,7 @@ neon ticket report APP-12 --feedback "<verbatim>" --source email --reporter bob 
                                                 # --feedback - reads the feedback from stdin
 neon updates --since 24h                        # audit-log activity feed, one line per event on a terminal
 neon updates --after-event 1234                 # events after id 1234, oldest first (gap-free polling cursor)
+neon updates --all-projects --since 24h         # every project (the default when no project is configured)
 neon suggest-release --urgency P2 --type feature
 neon release list | create 1.1.0 | update 1.1.0 --status in_progress | ship 1.1.0 --carry-over-to 1.1.1
                                                 # ship needs an existing release (404 otherwise); --create to make it on the fly
@@ -227,6 +233,9 @@ per-actor token (unknown or revoked → 401). The audit-log actor is derived fro
 | `GET /api/v1/projects/{slug}/patchnotes?version=\|since=&format=md\|json&include_chores=1&draft=1&with_resolution=1` | patch notes; `draft=1` (needs `version`) previews all non-wontfix/duplicate tickets of the version with their status; `with_resolution=1` appends ` — <resolution_note>` to Markdown lines that have one. JSON items include `fixed_in` and `resolution_note` |
 | `GET, POST /api/v1/projects/{slug}/releases` · `PATCH .../releases/{v}` · `POST .../releases/{v}/ship` | releases (`status: released` only via `.../ship`; POST/PATCH with it → 400; PATCH out of `released` needs `"reopen": true`, else 409) |
 | `GET, POST /api/v1/projects/{slug}/tickets` | filters: `status, urgency, type, release, component, assignee, tag, q, updated_since, sort, limit`. `q` is a full-text search (FTS5, porter stemming) over title, description, raw_feedback, component and tags, every word must match (or equal a ticket key); with `q` results are ordered by relevance (`sort=relevance`, the default then) and carry a `score` (bm25, higher = better); `sort=relevance\|urgency\|updated\|created\|reports` (reports = most reported first), or a comma-separated multi-key order over `release, urgency, status, type, created, updated, reports, key` (natural order: earliest version first with `backlog` then no version last, most urgent, workflow order, A–Z, newest, most reported, lowest key; prefix `-` to reverse), e.g. `sort=release,urgency`. `release` takes several comma-separated values; besides versions: `backlog`, `unset` (no target) and `none`/`unscheduled` (either). `updated_since` is inclusive (`updated_at >= updated_since`), see *Polling for changes* |
+| `GET /api/v1/tickets` | tickets across **all projects**: the same filters and sorting as the per-project list, plus `project` (comma list of slugs); every item carries its `project` slug |
+| `GET /api/v1/events?since=&after_id=&limit=` | activity feed across all projects, same rules as the per-project feed; every event carries `project` (per-project and ticket feeds now include it too) |
+| `assignee` filter (all ticket lists and stats) | comma list of names; `me` = the caller (the per-actor token's name; admin token / no auth: `X-Neon-Actor`, see `GET /api/v1/me`), `none` = unassigned |
 | `GET /api/v1/projects/{slug}/stats` | same filters as the ticket list (`status, urgency, type, release, component, assignee, tag, q, updated_since`): `total` and counts `by_type`, `by_urgency`, `by_status` (every value, zeros included), `by_release` (semver order, `backlog`, then `unset`), `by_component`, plus `versions` (every version known to the project, unfiltered) and `facets` (the same `type`, `urgency`, `status`, `release`, `component` counts with that dimension's own filter left out, for filter pickers) |
 | `GET /api/v1/projects/{slug}/changes?release=` | code changes recorded in tickets' `fixed_in`, newest first: pull/merge request URLs (`kind: pull_request`, `number`), else commit SHAs (`commit`), links or notes. Tickets sharing a pull request are grouped: `{id, kind, url, number, commits, raw, releases, last_at, tickets[]}` |
 | `GET /api/v1/projects/{slug}/tickets/similar?text=&status=active\|closed\|all&limit=5` | dedupe: tickets most similar to free text (any significant term may match; stopwords and 1–2 char words dropped), ranked by bm25. Each: `key, title, status, urgency, type, target_release, score` (0..1, relative to the best hit) and `matched_terms`. `limit` 1–50; empty `text` → 400 |

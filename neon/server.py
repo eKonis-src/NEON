@@ -176,6 +176,14 @@ class Handler(BaseHTTPRequestHandler):
         claimed = (self.headers.get("X-Neon-Actor") or "").strip()[:200]
         return claimed or self._identity or "anonymous"
 
+    def _filters(self) -> dict:
+        """The query string as ticket filters, with `assignee=me` resolved to the caller (NEON-94)."""
+        q = dict(self.query)
+        if q.get("assignee"):
+            q["assignee"] = ",".join(self.caller if v.strip() == "me" else v.strip()
+                                     for v in q["assignee"].split(","))
+        return q
+
     def _dispatch(self, method: str):
         start = time.monotonic()
         self._status = 500
@@ -396,11 +404,11 @@ class Handler(BaseHTTPRequestHandler):
     # ------------------------------------------------------------- tickets
     @route("GET", f"/api/v1/projects/{SEG}/tickets")
     def tickets_list(self, slug):
-        self._send(200, self.store.list_tickets(slug, self.query))
+        self._send(200, self.store.list_tickets(slug, self._filters()))
 
     @route("GET", f"/api/v1/projects/{SEG}/stats")
     def tickets_stats(self, slug):
-        self._send(200, self.store.ticket_stats(slug, self.query))
+        self._send(200, self.store.ticket_stats(slug, self._filters()))
 
     @route("GET", f"/api/v1/projects/{SEG}/changes")
     def project_changes(self, slug):
@@ -439,6 +447,16 @@ class Handler(BaseHTTPRequestHandler):
                 raise
             raise PreconditionFailed(str(e)) from None
         self._send(200, ticket, headers={"ETag": etag(ticket)})
+
+    @route("GET", "/api/v1/tickets")
+    def tickets_list_all(self):
+        """Tickets across every project (NEON-94): the project list filters, plus `project` (slugs)."""
+        self._send(200, self.store.list_tickets(None, self._filters()))
+
+    @route("GET", "/api/v1/events")
+    def events_all(self):
+        q = self.query
+        self._send(200, self.store.events(since=q.get("since"), after_id=q.get("after_id"), limit=q.get("limit")))
 
     @route("GET", f"/api/v1/tickets/{SEG}")
     def ticket_get(self, key):

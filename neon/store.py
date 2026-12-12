@@ -43,7 +43,8 @@ PREFIX_RE = re.compile(r"^[A-Z][A-Z0-9]{1,9}$")
 SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:[-+][0-9A-Za-z.-]+)?$")
 KEY_RE = re.compile(r"^[A-Z][A-Z0-9]{1,9}-\d+$")
 TOKEN_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,39}$")
-RESERVED_TOKEN_NAMES = ("admin", "anonymous")  # identities the server derives itself
+# identities the server derives itself, and words the assignee filter gives a meaning (`me`, `none`)
+RESERVED_TOKEN_NAMES = ("admin", "anonymous", "me", "none")
 TOKEN_PREFIX = "neon_"
 LAST_USED_RESOLUTION = timedelta(minutes=1)
 BACKLOG = "backlog"
@@ -1071,8 +1072,9 @@ class Store:
     @staticmethod
     def _ticket_where(project, filters: dict) -> tuple[list[str], list, list[str]]:
         """WHERE clauses + args for the ticket filters shared by list_tickets and ticket_stats.
-        Returns (where, args, search_words)."""
-        where, args = ["t.project_id=?"], [project["id"]]
+        `project` None = every project (NEON-94); then `project` in filters narrows to slugs.
+        Returns (where, args, search_words); `where` is never empty."""
+        where, args = (["t.project_id=?"], [project["id"]]) if project is not None else (["1=1"], [])
 
         def multi(field: str, column: str, choices=None):
             raw = filters.get(field)
@@ -1093,7 +1095,17 @@ class Store:
         multi("urgency", "t.urgency", URGENCIES)
         multi("type", "t.type", TYPES)
         multi("component", "t.component")
-        multi("assignee", "t.assignee")
+        if project is None:
+            multi("project", "(SELECT slug FROM projects WHERE id=t.project_id)")
+        if filters.get("assignee"):  # 'none' = unassigned (NEON-94); the server resolves 'me' to the caller
+            names = [v.strip() for v in str(filters["assignee"]).split(",") if v.strip()]
+            clauses = ["(t.assignee IS NULL OR t.assignee='')"] if "none" in names else []
+            names = [n for n in names if n != "none"]
+            if names:
+                clauses.append(f"t.assignee IN ({','.join('?' * len(names))})")
+                args.extend(names)
+            if clauses:
+                where.append("(" + " OR ".join(clauses) + ")")
         if filters.get("release"):
             # comma-separated: versions, 'backlog', 'unset' (no target), or 'none'/'unscheduled' (no target or backlog)
             clauses = []
@@ -1122,9 +1134,10 @@ class Store:
             args += [_fts_phrase(word), word.upper()]
         return where, args, words
 
-    def list_tickets(self, slug: str, filters: dict) -> list[dict]:
+    def list_tickets(self, slug: str | None, filters: dict) -> list[dict]:
+        """Tickets of project `slug`, or of every project when `slug` is None (each carries `project`)."""
         conn = self.read()
-        project = self._project_row(conn, slug)
+        project = self._project_row(conn, slug) if slug is not None else None
         where, args, words = self._ticket_where(project, filters)
         select, join, join_args, order_args = "", "", [], []
         if words:
@@ -1312,7 +1325,8 @@ class Store:
             raise Invalid("'limit' must be an integer") from None
         rows = conn.execute(
             "SELECT e.id, e.ts, e.actor, e.kind, e.field, e.old_value, e.new_value, e.body,"
-            " t.key AS ticket, t.title AS ticket_title FROM events e LEFT JOIN tickets t ON t.id=e.ticket_id"
+            " t.key AS ticket, t.title AS ticket_title, p.slug AS project FROM events e"
+            " LEFT JOIN tickets t ON t.id=e.ticket_id LEFT JOIN projects p ON p.id=e.project_id"
             f" {'WHERE ' + ' AND '.join(where) if where else ''}"
             f" ORDER BY e.id {'ASC' if after_id is not None else 'DESC'} LIMIT ?",
             (*args, limit),

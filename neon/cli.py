@@ -230,7 +230,10 @@ def build_parser() -> argparse.ArgumentParser:
     ls.add_argument("--type", help="comma list")
     ls.add_argument("--release", help="version, or 'none' for unscheduled/backlog")
     ls.add_argument("--component")
-    ls.add_argument("--assignee")
+    ls.add_argument("--assignee", help="comma list; 'me' = you (your token's name, else --actor),"
+                    " 'none' = unassigned")
+    ls.add_argument("--all-projects", action="store_true",
+                    help="every project (the default when no project is configured); items carry 'project'")
     ls.add_argument("--tag")
     ls.add_argument("-q", "--query", help="full-text search (stemmed, all words must match) or exact ticket key;"
                     " sorted by relevance unless --sort is given")
@@ -239,6 +242,11 @@ def build_parser() -> argparse.ArgumentParser:
                     help="relevance (default with -q) / reports = most reported first")
     ls.add_argument("--limit", type=int)
     ls.add_argument("--brief", action="store_true", help="compact one-line-per-ticket output")
+    mn = _fmt(sub.add_parser("mine", help="my active tickets across all projects, most urgent first"
+                                          " (assignee = me: your token's name, else --actor)"))
+    mn.add_argument("--status", default="active", help="comma list (default: active)")
+    mn.add_argument("--limit", type=int)
+    mn.add_argument("--brief", action="store_true", help="compact one-line-per-ticket output")
     sm = _fmt(t.add_parser("similar", help="tickets most similar to a piece of text (dedupe), ranked by relevance"))
     sm.add_argument("--text", required=True, help="free text, e.g. the restated issue ('-' reads stdin)")
     sm.add_argument("--status", choices=["active", "closed", "all"], help="default: active")
@@ -250,6 +258,8 @@ def build_parser() -> argparse.ArgumentParser:
     up.add_argument("--after-event", type=int, metavar="ID",
                     help="only events after this event id, oldest first (cursor: pass the last id you saw)")
     up.add_argument("--limit", type=int)
+    up.add_argument("--all-projects", action="store_true",
+                    help="every project (the default when no project is configured); events carry 'project'")
 
     sr = sub.add_parser("suggest-release", help="semver-based release suggestion")
     sr.add_argument("--urgency", required=True, choices=["P0", "P1", "P2", "P3"])
@@ -299,6 +309,12 @@ def build_parser() -> argparse.ArgumentParser:
     pn.add_argument("--with-resolution", action="store_true",
                     help="append ' — <resolution note>' to each Markdown line that has one")
     return p
+
+
+def _brief(tickets: list[dict]) -> list[dict]:
+    return [{k: t[k] for k in ("key", "project", "urgency", "type", "status", "target_release",
+                               "report_count", "title", "updated_at", "score") if k in t}
+            for t in tickets]
 
 
 def run(argv=None) -> object:
@@ -386,20 +402,22 @@ def run(argv=None) -> object:
             body = _payload(args, {"source": "source", "reporter": "reporter"})
             body["feedback"] = _read_text(None, args.feedback) if args.feedback == "-" else args.feedback
             return c.request("POST", f"/api/v1/tickets/{_q(args.key)}/reports", body)
-        tickets = c.request("GET", f"/api/v1/projects/{need_project()}/tickets", query={
+        path = ("/api/v1/tickets" if args.all_projects or not project
+                else f"/api/v1/projects/{need_project()}/tickets")
+        tickets = c.request("GET", path, query={
             "status": args.status, "urgency": args.urgency, "type": args.type, "release": args.release,
             "component": args.component, "assignee": args.assignee, "tag": args.tag, "q": args.query,
             "updated_since": parse_since(args.since), "sort": args.sort, "limit": args.limit})
-        if args.brief:
-            return [{k: t[k] for k in ("key", "urgency", "type", "status", "target_release", "report_count",
-                                       "title", "updated_at", "score") if k in t}
-                    for t in tickets]
-        return tickets
+        return _brief(tickets) if args.brief else tickets
+    if cmd == "mine":
+        tickets = c.request("GET", "/api/v1/tickets", query={"assignee": "me", "status": args.status,
+                                                             "sort": "urgency", "limit": args.limit})
+        return _brief(tickets) if args.brief else tickets
     if cmd == "updates":
         cursor = None if args.after_event is None else str(args.after_event)  # "0" must survive the query filter
         since = args.since or (None if cursor is not None else "24h")
-        return c.request("GET", f"/api/v1/projects/{need_project()}/events",
-                         query={"since": parse_since(since), "after_id": cursor, "limit": args.limit})
+        path = "/api/v1/events" if args.all_projects or not project else f"/api/v1/projects/{need_project()}/events"
+        return c.request("GET", path, query={"since": parse_since(since), "after_id": cursor, "limit": args.limit})
     if cmd == "suggest-release":
         return c.request("GET", f"/api/v1/projects/{need_project()}/suggest-release",
                          query={"urgency": args.urgency, "type": args.type})
@@ -450,7 +468,7 @@ def output_format(args: argparse.Namespace) -> str:
 def render_table(args: argparse.Namespace, out: list) -> str:
     """Table text for a list output of a command that accepts --format."""
     kind = (args.cmd, getattr(args, "action", None))
-    if kind in (("ticket", "list"), ("ticket", "similar")):
+    if kind in (("ticket", "list"), ("ticket", "similar"), ("mine", None)):
         return table.tickets(out)
     if kind in (("updates", None), ("ticket", "history")):
         return table.events(out)
