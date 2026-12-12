@@ -641,6 +641,8 @@ class Store:
                                    f" {fields['status']} clears its release date: pass reopen=true"
                                    " (CLI: --reopen) to confirm")
                 fields["released_at"] = None
+                # back in planning: its contents are live again; the next ship records them anew
+                conn.execute("DELETE FROM release_tickets WHERE release_id=?", (rel["id"],))
             for f, max_len in (("title", 200), ("notes", 50000), ("target_date", 40)):
                 if f in payload:
                     fields[f] = _text(payload, f, max_len=max_len)
@@ -722,6 +724,13 @@ class Store:
                 conn.execute("UPDATE releases SET status='released', released_at=?, updated_at=? WHERE id=?",
                              (ts, ts, rel["id"]))
             self._event(conn, project["id"], "release_shipped", actor, field="version", new=version)
+            # NEON-72: remember what shipped, for stable patch notes
+            conn.execute(
+                "INSERT OR IGNORE INTO release_tickets(release_id, ticket_id, fixed_in, resolution_note, closed_at,"
+                " shipped_at) SELECT r.id, t.id, t.fixed_in, t.resolution_note, t.closed_at, ? FROM releases r"
+                " JOIN tickets t"
+                " ON t.project_id=r.project_id AND t.target_release=r.version AND t.status='done'"
+                " WHERE r.project_id=? AND r.version=?", (ts, project["id"], version))
             title = rel["title"] if rel is not None else _text(payload, "title", max_len=200)
             self._notify({"kind": "release_shipped", "project": slug, "actor": actor, "ts": ts,
                           "release": {"version": version, "title": title}})
@@ -929,6 +938,9 @@ class Store:
                     changed["closed_at"] = ts
                 elif changed["status"] not in CLOSED_STATUSES:
                     changed["closed_at"] = None
+            reopening = ("status" in changed and row["status"] in CLOSED_STATUSES
+                         and changed["status"] not in CLOSED_STATUSES)
+            extra_warnings = self._reopen(conn, row, updates, changed) if reopening else []
             if changed:
                 sets = ", ".join(f"{k}=?" for k in changed)
                 conn.execute(f"UPDATE tickets SET {sets}, updated_at=? WHERE id=?", (*changed.values(), ts, row["id"]))
@@ -936,8 +948,10 @@ class Store:
                     if k == "closed_at":
                         continue
                     long = k in ("description", "ai_rationale", "resolution_note")
+                    cleared = reopening and k == "resolution_note" and v is None and "resolution_note" not in updates
                     self._event(conn, row["project_id"], "ticket_updated", actor, ticket_id=row["id"], field=k,
-                                old=None if long else row[k], new=None if long else v)
+                                old=None if long else row[k], new=None if long else v,
+                                body=f"cleared on reopen; was: {row[k]}" if cleared else None)
                 if target is not None:
                     self._duplicate_linked(conn, target, row["key"], actor)
                 if "duplicate_of" in changed:
@@ -951,7 +965,35 @@ class Store:
             if comment:
                 conn.execute("UPDATE tickets SET updated_at=? WHERE id=?", (ts, row["id"]))
                 self._event(conn, row["project_id"], "comment", actor, ticket_id=row["id"], body=comment)
-        return _with_warnings(self.get_ticket(key))
+        ticket = _with_warnings(self.get_ticket(key))
+        ticket["warnings"] += extra_warnings
+        return ticket
+
+    @staticmethod
+    def _reopen(conn, row: sqlite3.Row, updates: dict, changed: dict) -> list[str]:
+        """A closed ticket goes back to an active status (NEON-72): its resolution no longer holds, so
+        fixed_in / resolution_note are cleared (unless this request sets them; the old values stay in
+        the history), and reopening a ticket that shipped in a release warns, naming the version."""
+        out = []
+        cleared = [f for f in ("fixed_in", "resolution_note") if f not in updates and row[f] is not None]
+        for f in cleared:
+            changed[f] = None
+        if row["status"] == "done":
+            shipped = conn.execute(
+                "SELECT r.version, r.released_at FROM releases r WHERE r.status='released' AND ("
+                " r.id IN (SELECT release_id FROM release_tickets WHERE ticket_id=?)"
+                " OR (r.project_id=? AND r.version=?))",
+                (row["id"], row["project_id"], row["target_release"])).fetchall()
+            for r in sorted(shipped, key=lambda r: _semver_key(r["version"])):
+                when = f", released {r['released_at'][:10]}" if r["released_at"] else ""
+                out.append(f"{row['key']} shipped in {r['version']}{when}: reopening does not change"
+                           f" {r['version']}'s patch notes (it stays listed as shipped); for a regression"
+                           f" consider a new ticket linked 'regression_of {row['key']}' instead, and set"
+                           " target_release to an open release if this one is reworked")
+        if cleared:
+            out.append(f"reopened: cleared {' and '.join(cleared)} (the previous values are in the ticket"
+                       " history); record the new fix when closing it again")
+        return out
 
     def claim_ticket(self, key: str, payload: dict, actor: str | None = None, *,
                      if_match: set[int] | None = None) -> dict:
@@ -1435,22 +1477,43 @@ class Store:
         if draft and (not version or since):
             raise Invalid("'draft' requires 'version' and cannot be combined with 'since'")
         # draft: every ticket targeting the version except wontfix/duplicate, whatever its status
-        status_filter = "status NOT IN ('wontfix','duplicate')" if draft else "status='done'"
-        order = "urgency, status<>'done', COALESCE(closed_at, created_at), id" if draft else "urgency, closed_at"
-        where, args = ["project_id=?", status_filter], [project["id"]]
+        status_filter = "t.status NOT IN ('wontfix','duplicate')" if draft else "t.status='done'"
         release = None
         if version:
             parse_semver(version)
-            where.append("target_release=?")
-            args.append(version)
             release = self._get_release(conn, project["id"], version)
+        # NEON-72: the notes of a shipped release also list what it contained when it shipped
+        # (release_tickets), so reopening or retargeting a ticket later doesn't rewrite them. Such a
+        # ticket keeps the resolution it shipped with; JSON marks it "reopened" if it is no longer done.
+        shipped = release is not None and release["status"] == "released" and not draft
+        join_args: list = [release["id"] if shipped else -1]
+        where, args = ["t.project_id=?"], [project["id"]]
+        if version:
+            where.append(f"(({status_filter} AND t.target_release=?) OR rt.ticket_id IS NOT NULL)")
+            args.append(version)
+        else:
+            where.append(status_filter)
         if since:
-            where.append("closed_at>=?")
+            where.append("COALESCE(t.closed_at, rt.shipped_at)>=?")
             args.append(since)
-        tickets = [_row(r) for r in conn.execute(
-            f"SELECT key, title, description, type, urgency, status, component, tags, closed_at,"
-            f" fixed_in, resolution_note FROM tickets"
-            f" WHERE {' AND '.join(where)} ORDER BY {order}", args)]
+        order = ("t.urgency, t.status<>'done', COALESCE(t.closed_at, t.created_at), t.id" if draft
+                 else "t.urgency, COALESCE(rt.closed_at, t.closed_at), t.id")
+        tickets = []
+        for r in conn.execute(
+                f"SELECT t.key, t.title, t.description, t.type, t.urgency, t.status, t.component, t.tags,"
+                f" t.closed_at, t.fixed_in, t.resolution_note, t.target_release, rt.ticket_id AS snap,"
+                f" rt.fixed_in AS snap_fixed_in, rt.resolution_note AS snap_note, rt.closed_at AS snap_closed_at"
+                f" FROM tickets t LEFT JOIN release_tickets rt ON rt.ticket_id=t.id AND rt.release_id=?"
+                f" WHERE {' AND '.join(where)} ORDER BY {order}", (*join_args, *args)):
+            t = _row(r)
+            snap = (t.pop("snap"), t.pop("snap_fixed_in"), t.pop("snap_note"), t.pop("snap_closed_at"))
+            t["current_status"], t["reopened"] = t["status"], False
+            if snap[0] is not None and not (t["status"] == "done" and t["target_release"] == version):
+                # reopened or moved to another release since: show it as it shipped
+                t["reopened"] = t["status"] != "done"
+                t["status"], t["fixed_in"], t["resolution_note"], t["closed_at"] = "done", *snap[1:]
+            t.pop("target_release")
+            tickets.append(t)
         sections = []
         for type_, heading in PATCHNOTE_SECTIONS:
             if type_ == "chore" and not include_chores:

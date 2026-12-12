@@ -190,6 +190,8 @@ neon release list | create 1.1.0 | update 1.1.0 --status in_progress | ship 1.1.
 #   moving a shipped release back (update X --status planned|in_progress|cancelled) is 409 unless
 #   --reopen: clears released_at, records release_reopened; project version is not rolled back
 neon patchnotes --version 1.1.0 [--format json] # or --since 14d
+#   a shipped version's notes list what it contained at ship time: reopening or retargeting a ticket
+#   afterwards doesn't remove it (JSON: "current_status", "reopened": true; shipped fixed_in/resolution)
 neon patchnotes --version 1.1.0 --draft         # preview: all tickets of 1.1.0 (not wontfix/duplicate), with status
 neon patchnotes --version 1.1.0 --with-resolution  # append " — <resolution note>" to lines that have one (combines with --draft)
 neon health
@@ -218,7 +220,7 @@ per-actor token (unknown or revoked → 401). The audit-log actor is derived fro
 | `GET /api/v1/projects/{slug}/summary?stale_days=7` | dashboard, plus `attention` (≤50 items `{kind, key, title, urgency, status, target_release, detail}`, sorted by urgency then kind) and `attention_counts` per kind (uncapped). Kinds: `urgent_not_started` (P0/P1 still open), `urgent_unassigned` (active P0/P1, no assignee), `stale_blocked` (blocked, no update for more than `stale_days`, 1–365, default 7), `released_target` / `cancelled_target` (active, targeting a released / cancelled release), `no_release` (active, no target release; `backlog` counts as scheduled). Closed tickets never appear; `most_reported` = top 5 active tickets with `report_count` > 1 |
 | `GET /api/v1/projects/{slug}/events?since=&after_id=&limit=` | activity feed, oldest first. Without `after_id`: the newest `limit` (default 200, max 2000) events; `since` is inclusive (`ts >= since`). `after_id` is a cursor: only events with `id > after_id`, the *oldest* `limit` of them, so passing the last `id` you received pages forward with no gaps or repeats (also on `GET /api/v1/tickets/{key}/events`) |
 | `GET /api/v1/projects/{slug}/suggest-release?urgency=&type=` | release suggestion |
-| `GET /api/v1/projects/{slug}/patchnotes?version=\|since=&format=md\|json&include_chores=1&draft=1&with_resolution=1` | patch notes; `draft=1` (needs `version`) previews all non-wontfix/duplicate tickets of the version with their status; `with_resolution=1` appends ` — <resolution_note>` to Markdown lines that have one. JSON items include `fixed_in` and `resolution_note` |
+| `GET /api/v1/projects/{slug}/patchnotes?version=\|since=&format=md\|json&include_chores=1&draft=1&with_resolution=1` | patch notes; `draft=1` (needs `version`) previews all non-wontfix/duplicate tickets of the version with their status; `with_resolution=1` appends ` — <resolution_note>` to Markdown lines that have one. JSON items include `fixed_in`, `resolution_note`, `current_status` and `reopened`. For a released version (not draft) the notes also list the done tickets recorded when it shipped, as they shipped, even if reopened or retargeted since |
 | `GET, POST /api/v1/projects/{slug}/releases` · `PATCH .../releases/{v}` · `POST .../releases/{v}/ship` | releases (`status: released` only via `.../ship`; POST/PATCH with it → 400; PATCH out of `released` needs `"reopen": true`, else 409) |
 | `GET, POST /api/v1/projects/{slug}/tickets` | filters: `status, urgency, type, release, component, assignee, tag, q, updated_since, sort, limit`. `q` is a full-text search (FTS5, porter stemming) over title, description, raw_feedback, component and tags, every word must match (or equal a ticket key); with `q` results are ordered by relevance (`sort=relevance`, the default then) and carry a `score` (bm25, higher = better); `sort=relevance\|urgency\|updated\|created\|reports` (reports = most reported first), or a comma-separated multi-key order over `release, urgency, status, type, created, updated, reports, key` (natural order: earliest version first with `backlog` then no version last, most urgent, workflow order, A–Z, newest, most reported, lowest key; prefix `-` to reverse), e.g. `sort=release,urgency`. `release` takes several comma-separated values; besides versions: `backlog`, `unset` (no target) and `none`/`unscheduled` (either). `updated_since` is inclusive (`updated_at >= updated_since`), see *Polling for changes* |
 | `GET /api/v1/projects/{slug}/stats` | same filters as the ticket list (`status, urgency, type, release, component, assignee, tag, q, updated_since`): `total` and counts `by_type`, `by_urgency`, `by_status` (every value, zeros included), `by_release` (semver order, `backlog`, then `unset`), `by_component`, plus `versions` (every version known to the project, unfiltered) and `facets` (the same `type`, `urgency`, `status`, `release`, `component` counts with that dimension's own filter left out, for filter pickers) |
@@ -236,6 +238,10 @@ Ticket writes (create, update, comment) return the ticket plus a `warnings` list
 empty) of non-blocking hints: a `done` ticket without `target_release` (or with `backlog`) won't appear in
 any versioned patch notes, and a `done` ticket should record `fixed_in`. Tickets carry optional
 `fixed_in` (commit SHA, PR URL…, max 500 chars) and `resolution_note` (user-facing, max 5000 chars).
+Reopening a closed ticket clears `fixed_in` and `resolution_note` (unless the same request sets them; the
+old values stay in the history) and warns about it; reopening a `done` ticket that shipped in a release
+also warns, naming the version: that release's patch notes keep listing it as shipped (consider a new
+ticket linked `regression_of` instead).
 
 Nothing is ever deleted through the API. Tickets are closed as `done`, `wontfix` or `duplicate`.
 
