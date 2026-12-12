@@ -4,6 +4,7 @@ Everything returns plain dicts so the HTTP layer can serialise them directly.
 """
 from __future__ import annotations
 
+import difflib
 import hashlib
 import hmac
 import json
@@ -155,6 +156,7 @@ PATCHNOTE_SECTIONS = [
 
 class NeonError(Exception):
     status = 400
+    details: dict = {}  # extra JSON members for the HTTP error body (e.g. unknown_fields)
 
 
 class Invalid(NeonError):
@@ -184,6 +186,86 @@ class StaleVersion(Conflict):
         super().__init__(f"{key} has changed: it is at version {current}, you expected {want};"
                          " re-read the ticket and retry")
         self.current = current
+
+
+# Writable fields of each write route (NEON-66). Anything else in a payload is rejected with 400.
+PROJECT_CREATE_FIELDS = ("slug", "name", "key_prefix", "version", "brief", "state", "repo_url", "settings")
+PROJECT_UPDATE_FIELDS = ("name", "brief", "state", "version", "repo_url", "settings")
+RELEASE_CREATE_FIELDS = ("version", "status", "title", "notes", "target_date")
+RELEASE_UPDATE_FIELDS = ("status", "title", "notes", "target_date", "reopen")
+RELEASE_SHIP_FIELDS = ("carry_over_to", "create", "force", "reopen", "title", "notes")
+TICKET_CREATE_FIELDS = ("title", "description", "raw_feedback", "type", "urgency", "status", "target_release",
+                        "component", "tags", "reporter", "assignee", "source", "ai_rationale", "confidence",
+                        "duplicate_of", "fixed_in", "resolution_note", "needs_review")
+TICKET_UPDATE_FIELDS = TICKET_CREATE_FIELDS + (
+    "add_tags", "remove_tags", "comment", "expected_version", "force", "triage_correction")
+CLAIM_FIELDS = ("assignee", "comment", "expected_version")
+UNCLAIM_FIELDS = ("comment", "expected_version", "force")
+INBOX_ADD_FIELDS = ("text", "source", "reporter", "url", "external_id")
+INBOX_RESOLVE_FIELDS = ("status", "ticket", "reason")
+COMMENT_FIELDS = ("body",)
+LINK_FIELDS = ("to", "kind")
+REPORT_FIELDS = ("feedback", "source", "reporter")
+TOKEN_CREATE_FIELDS = ("name",)
+# Server-maintained ticket fields: a client that sends back a whole ticket is told why they are refused.
+TICKET_READ_ONLY = ("id", "project_id", "key", "project", "version", "created_at", "updated_at", "closed_at",
+                    "report_count", "comments", "links", "reports", "warnings", "ai_triage",
+                    "affected_reporters", "review_reasons", "score")
+# Names agents naturally use (CLI flag names, other trackers) -> the API field, for error hints.
+FIELD_ALIASES = {
+    "release": "target_release", "target": "target_release", "rationale": "ai_rationale",
+    "feedback": "raw_feedback", "resolution": "resolution_note", "priority": "urgency",
+    "severity": "urgency", "kind": "type", "labels": "tags", "tag": "tags", "add_tag": "add_tags",
+    "remove_tag": "remove_tags", "body": "description", "expect_version": "expected_version",
+    "if_unchanged": "expected_version", "version": "expected_version", "prefix": "key_prefix",
+    "date": "target_date", "carry_over": "carry_over_to", "text": "feedback",
+}
+
+
+def _missing(payload: dict, field: str) -> bool:
+    value = payload.get(field)
+    return value is None or (isinstance(value, str) and not value.strip())
+
+
+def check_fields(payload: dict, allowed, required=(), *, read_only=()) -> None:
+    """Reject unknown fields and report every missing required field, all in one 400 (NEON-66).
+
+    The error names each unknown field with a hint (a known alias or the closest allowed name) and
+    carries `unknown_fields` / `missing_fields` lists for programmatic clients."""
+    if not isinstance(payload, dict):
+        raise Invalid("request body must be a JSON object")
+    allowed = tuple(allowed)
+    unknown = [k for k in payload if k not in allowed]
+    missing = [f for f in required if _missing(payload, f)]
+    if not unknown and not missing:
+        return
+    parts, hints = [], {}
+    if unknown:
+        described = []
+        for k in unknown:
+            hint = None
+            norm = str(k).strip().lower().replace("-", "_")
+            if k in read_only:
+                hint = "read-only" + (f"; use '{FIELD_ALIASES[norm]}'" if FIELD_ALIASES.get(norm) in allowed else "")
+            elif norm in allowed:
+                hint = f"did you mean '{norm}'?"
+            elif FIELD_ALIASES.get(norm) in allowed:
+                hint = f"use '{FIELD_ALIASES[norm]}'"
+            else:
+                close = difflib.get_close_matches(norm, allowed, n=1, cutoff=0.6)
+                if close:
+                    hint = f"did you mean '{close[0]}'?"
+            if hint:
+                hints[k] = hint
+            described.append(f"'{k}'" + (f" ({hint})" if hint else ""))
+        parts.append(f"unknown field{'s' if len(unknown) != 1 else ''}: {', '.join(described)}")
+    if missing:
+        parts.append(f"missing required field{'s' if len(missing) != 1 else ''}: "
+                     + ", ".join(f"'{f}'" for f in missing))
+    err = Invalid("; ".join(parts) + f" (allowed: {', '.join(allowed) or 'none'})")
+    err.details = {"unknown_fields": unknown, "missing_fields": missing, "field_hints": hints,
+                   "allowed_fields": list(allowed)}
+    raise err
 
 
 def parse_semver(v: str) -> tuple[int, int, int]:
@@ -860,6 +942,7 @@ class Store:
 
     # ------------------------------------------------------------------ projects
     def create_project(self, payload: dict, actor: str | None = None) -> dict:
+        check_fields(payload, PROJECT_CREATE_FIELDS, ("slug",))
         slug = _text(payload, "slug", required=True, max_len=40)
         if not SLUG_RE.match(slug):
             raise Invalid("'slug' must be lowercase letters, digits and dashes")
@@ -893,6 +976,7 @@ class Store:
         return _row(self._project_row(self.read(), slug))
 
     def update_project(self, slug: str, payload: dict, actor: str | None = None) -> dict:
+        check_fields(payload, PROJECT_UPDATE_FIELDS)
         fields = {}
         for f, max_len in (("name", 200), ("brief", 50000), ("state", 50000), ("repo_url", 500)):
             if f in payload:
@@ -972,6 +1056,7 @@ class Store:
                             (project_id, version)).fetchone()
 
     def create_release(self, slug: str, payload: dict, actor: str | None = None) -> dict:
+        check_fields(payload, RELEASE_CREATE_FIELDS, ("version",))
         version = _text(payload, "version", required=True, max_len=64)
         parse_semver(version)
         status = _choice(payload, "status", RELEASE_STATUSES) or "planned"
@@ -998,6 +1083,7 @@ class Store:
             return _row(self._get_release(conn, project["id"], version))
 
     def update_release(self, slug: str, version: str, payload: dict, actor: str | None = None) -> dict:
+        check_fields(payload, RELEASE_UPDATE_FIELDS)
         reopen = payload.get("reopen", False)
         if not isinstance(reopen, bool):
             raise Invalid("'reopen' must be a boolean")
@@ -1047,6 +1133,7 @@ class Store:
 
     def ship_release(self, slug: str, version: str, payload: dict, actor: str | None = None) -> dict:
         """Mark a release as shipped, bump the project version, optionally carry over unfinished work."""
+        check_fields(payload, RELEASE_SHIP_FIELDS)
         _check_version_ref(version)  # an existing legacy release can still be shipped; a new one is strict
         carry = _release_ref(payload, "carry_over_to")
         create = payload.get("create", False)
@@ -1201,6 +1288,7 @@ class Store:
 
     # ------------------------------------------------------------------ tickets
     def create_ticket(self, slug: str, payload: dict, actor: str | None = None) -> dict:
+        check_fields(payload, TICKET_CREATE_FIELDS, ("title", "type", "urgency"), read_only=TICKET_READ_ONLY)
         title = _text(payload, "title", required=True, max_len=200)
         values = {
             "title": title,
@@ -1349,7 +1437,9 @@ class Store:
         Claims (NEON-88): changing the assignee of an `in_progress` ticket held by someone other than
         `caller` (the caller's own name; defaults to `actor`) is a takeover: Conflict unless the
         payload has `"force": true`, and then a `claim_taken_over` event records old and new holder.
-        Admin tokens are no exception. `claim_check=False` skips this (unclaim does its own check)."""
+        Admin tokens are no exception. `claim_check=False` skips this (unclaim does its own check).
+        Unknown fields are a 400 (NEON-66)."""
+        check_fields(payload, TICKET_UPDATE_FIELDS, read_only=TICKET_READ_ONLY)
         updates: dict[str, Any] = {}
         simple = {"title": 200, "description": 50000, "component": 100, "assignee": 200,
                   "reporter": 200, "source": 200, "ai_rationale": 10000, "duplicate_of": 30,
@@ -1572,6 +1662,7 @@ class Store:
         """Atomically take a ticket (NEON-59): succeeds only if it is open and unassigned, or already
         assigned to the same assignee and still active; then status -> in_progress, assignee set.
         Otherwise Conflict (409) and nothing changes. Of N concurrent claims exactly one wins."""
+        check_fields(payload, CLAIM_FIELDS)
         assignee = _text(payload, "assignee", max_len=200) or (actor or "").strip()[:200]
         if not assignee:
             raise Invalid("'assignee' is required (no actor to default to)")
@@ -1598,6 +1689,7 @@ class Store:
         """Release a claim (NEON-89): an active, assigned ticket goes back to `open` with no assignee.
         Only the holder (`caller`, default `actor`) may release it, unless `"force": true`. Logs a
         `claim_released` event (old holder). Conflict (409) otherwise; nothing changes."""
+        check_fields(payload, UNCLAIM_FIELDS)
         caller = caller or actor
         force = _flag(payload, "force")
         update: dict = {"status": "open", "assignee": None}
@@ -1622,6 +1714,7 @@ class Store:
 
     @staticmethod
     def _link_payload(payload: dict) -> tuple[str, str]:
+        check_fields(payload, LINK_FIELDS, ("to", "kind"))
         to = _upper(_text(payload, "to", required=True, max_len=30))
         kind = _choice(payload, "kind", LINK_KINDS, required=True)
         return to, kind
@@ -1701,6 +1794,7 @@ class Store:
         body = verbatim feedback, field = source, new_value = reporter. On a ticket closed as a
         duplicate the report also counts towards the ticket(s) it duplicates (NEON-34).
         """
+        check_fields(payload, REPORT_FIELDS, ("feedback",))
         feedback = _text(payload, "feedback", required=True, max_len=50000)
         source = _text(payload, "source", max_len=200)
         reporter = _text(payload, "reporter", max_len=200)
@@ -2020,6 +2114,7 @@ class Store:
         With an `external_id` the call is idempotent per project: a retry returns the item stored by
         the first call (created=False) and changes nothing, whatever the rest of the payload says.
         """
+        check_fields(payload, INBOX_ADD_FIELDS, ("text",))
         text = _text(payload, "text", required=True, max_len=INBOX_MAX_TEXT)
         url = _text(payload, "url", max_len=2000)
         if url is not None and not re.match(r"^https?://[^\s]+$", url, re.IGNORECASE):
@@ -2106,6 +2201,7 @@ class Store:
         `reason`; status pending reopens a resolved item. Re-sending the current resolution is a no-op;
         changing a resolution needs a reopen first (409), so two agents can't both claim one item.
         """
+        check_fields(payload, INBOX_RESOLVE_FIELDS, ("status",))
         status = _choice(payload, "status", INBOX_STATUSES, required=True)
         ticket = _upper(_text(payload, "ticket", max_len=30))
         note = _text(payload, "reason", max_len=1000)
@@ -2370,6 +2466,7 @@ class Store:
         return row
 
     def create_token(self, payload: dict, actor: str | None = None) -> dict:
+        check_fields(payload, TOKEN_CREATE_FIELDS, ("name",))
         name = _text(payload, "name", required=True, max_len=40)
         if not TOKEN_NAME_RE.match(name):
             raise Invalid("'name' must be 1-40 chars: lowercase letters, digits, '.', '_' or '-',"
