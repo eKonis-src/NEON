@@ -71,7 +71,9 @@ descriptions; add `--limit` for big projects.
   every client sees the same thing) rather than judging by eye. Each item has `kind`, `key`,
   `detail`; `attention_counts` gives totals per kind (the list is capped at 50). Kinds:
   `urgent_not_started` (P0/P1 still open), `urgent_unassigned`, `stale_blocked` (blocked with
-  no update for 7+ days; `--stale-days N` to change), `released_target` (targets an already
+  no update for 7+ days; `--stale-days N` to change), `stale_in_progress` (in_progress with no
+  update for that long: probably an abandoned claim; suggest asking the assignee or `neon ticket
+  unclaim KEY --force`), `released_target` (targets an already
   shipped release), `cancelled_target`, `no_release`. Mention the P0/P1 items first and
   suggest a fix for each (start it, assign it, retarget it).
 - Beyond `attention`, also point out P2/P3 tickets with a high `report_count` (see

@@ -12,6 +12,7 @@ const ATTENTION_LABELS = {
   urgent_not_started: 'Urgent, not started',
   urgent_unassigned: 'Urgent, nobody assigned',
   stale_blocked: 'Blocked for a while',
+  stale_in_progress: 'In progress, no recent update',
   released_target: 'Targets a shipped version',
   cancelled_target: 'Targets a cancelled version',
   no_release: 'No version planned',

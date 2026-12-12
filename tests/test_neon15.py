@@ -77,10 +77,10 @@ class TestAttentionKinds(AttentionCase):
         self.assertEqual(self.kinds_for(t["key"], stale_days=13), set())
         self.assertEqual(self.kinds_for(t["key"], stale_days="12"), {"stale_blocked"})
         self.assertEqual(self.store.summary("app", stale_days=30)["stale_days"], 30)
-        # old but not blocked -> not stale_blocked
+        # old but not blocked -> not stale_blocked (in_progress is stale_in_progress since NEON-89)
         o = self.ticket(target_release="1.2.4", status="in_progress")
         self.set_updated(o["key"], 100)
-        self.assertEqual(self.kinds_for(o["key"]), set())
+        self.assertEqual(self.kinds_for(o["key"]), {"stale_in_progress"})
 
     def test_stale_days_validation(self):
         for bad in (0, 366, -1, "x", "1.5", True):

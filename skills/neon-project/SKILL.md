@@ -84,6 +84,12 @@ asks you to take over or reassign someone else's in-progress work, add `--steal`
 `--comment` saying why); it is logged as a `claim_taken_over` event naming the old and new holder.
 Handing off a ticket you hold yourself (`--assignee bob`) needs no `--steal`.
 
+**Stopping work: unclaim.** If you can't finish a ticket you claimed (out of time, blocked on the
+user, wrong ticket), release it so others can pick it up: `neon ticket unclaim ACME-12 --comment
+"what's done, what's left"` (back to `open`, assignee cleared). Only the holder can unclaim;
+`--force` releases someone else's claim and is for abandoned work only (e.g. a
+`stale_in_progress` attention item), with the user's OK.
+
 **Concurrent edits.** Every ticket has a `version` (in `neon ticket show`), bumped by any change.
 Edit tags with `--add-tag` / `--remove-tag` (repeatable or comma separated) instead of `--tags`,
 which replaces the whole list and can drop tags another agent just added. When your change depends
