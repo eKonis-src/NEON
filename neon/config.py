@@ -6,6 +6,16 @@ from dataclasses import dataclass
 from urllib.parse import urlparse
 
 WEBHOOK_URGENCIES = ("P0", "P1", "P2", "P3")
+DEFAULT_WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
+
+
+def parse_web_dir(raw: str | None) -> str | None:
+    """NEON_WEB_DIR: directory of the web UI (default: the bundled neon/web); 'off' disables it."""
+    if raw is None or raw.strip() == "":
+        return DEFAULT_WEB_DIR
+    if raw.strip().lower() in ("off", "0", "false", "no"):
+        return None
+    return os.path.abspath(raw.strip())
 
 
 def parse_webhook_urls(raw: str | None) -> tuple[str, ...]:
@@ -53,6 +63,7 @@ class Config:
     webhook_urls: tuple[str, ...] = ()
     webhook_min_urgency: str = "P1"
     webhook_timeout: float = 5.0
+    web_dir: str | None = DEFAULT_WEB_DIR  # web UI served at / (None: disabled)
 
     @classmethod
     def from_env(cls, env=os.environ, *, webhooks: bool = True) -> "Config":
@@ -71,4 +82,5 @@ class Config:
             webhook_urls=parse_webhook_urls(env.get("NEON_WEBHOOK_URLS")) if webhooks else (),
             webhook_min_urgency=parse_webhook_min_urgency(env.get("NEON_WEBHOOK_MIN_URGENCY")) if webhooks else "P1",
             webhook_timeout=parse_webhook_timeout(env.get("NEON_WEBHOOK_TIMEOUT")) if webhooks else 5.0,
+            web_dir=parse_web_dir(env.get("NEON_WEB_DIR")),
         )

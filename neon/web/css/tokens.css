@@ -1,0 +1,94 @@
+/* Design tokens. Change the look here; components only use these variables.
+ *
+ * Palette idea: NEON is named after a gas. Each ticket type takes the emission colour of a real
+ * discharge-tube gas (neon glows orange-red, argon violet, sodium amber…), so charts read like lit tubes.
+ */
+
+@font-face {
+  font-family: 'Mona Sans';
+  src: url('../fonts/MonaSans-VF.woff2') format('woff2');
+  font-weight: 200 900;
+  font-stretch: 75% 125%;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  /* surfaces */
+  --void: #0b0c0f;        /* page background */
+  --glass: #131519;       /* panels */
+  --glass-2: #1b1e24;     /* raised / hover / pressed */
+  --wire: #272a31;        /* hairlines */
+  --wire-2: #3a3e47;      /* stronger borders, focus-less outlines */
+
+  /* text */
+  --filament: #edebe6;    /* primary text */
+  --ash: #a3a19a;         /* secondary text */
+  --smoke: #6f6e69;       /* tertiary, disabled */
+
+  /* brand: the colour of neon gas itself, used sparingly (active nav, focus, primary action) */
+  --neon: #ff5b2e;
+  --neon-ink: #1a0802;    /* text on --neon */
+
+  /* gas spectrum */
+  --gas-neon: #ff5b2e;
+  --gas-hydrogen: #f0508a;
+  --gas-sodium: #ffb547;
+  --gas-argon: #9d8cff;
+  --gas-xenon: #5cb2ff;
+  --gas-helium: #f4c2a8;
+  --gas-krypton: #bdbad0;
+  --gas-mercury: #63e0c4;
+
+  /* type */
+  --font: 'Mona Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --wide: 125%;           /* headings, big numbers */
+  --semi-wide: 112.5%;    /* section titles */
+  --narrow: 87.5%;        /* tables, data */
+  --tight: 75%;           /* ticket keys */
+  --fs-xs: 0.75rem;       /* 12 */
+  --fs-sm: 0.8125rem;     /* 13 */
+  --fs-md: 0.9375rem;     /* 15, body */
+  --fs-lg: 1.125rem;      /* 18 */
+  --fs-xl: 1.5rem;        /* 24 */
+  --fs-2xl: clamp(1.75rem, 1.2rem + 2vw, 2.75rem);
+  --fs-hero: clamp(2.75rem, 2rem + 2.5vw, 3.75rem);
+
+  /* space & shape */
+  --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --s6: 32px; --s7: 48px; --s8: 64px;
+  --r-panel: 14px;
+  --r-ctl: 10px;
+  --r-tag: 6px;
+  --side-w: 232px;
+  --content-max: 1280px;
+
+  --focus: 0 0 0 2px var(--void), 0 0 0 4px var(--neon);
+}
+
+/* --- colour by data attribute: one place maps NEON values to colours ------------------------ */
+[data-type="bug"]         { --c: var(--gas-neon); }
+[data-type="security"]    { --c: var(--gas-hydrogen); }
+[data-type="performance"] { --c: var(--gas-sodium); }
+[data-type="feature"]     { --c: var(--gas-argon); }
+[data-type="improvement"] { --c: var(--gas-xenon); }
+[data-type="docs"]        { --c: var(--gas-helium); }
+[data-type="chore"]       { --c: var(--gas-krypton); }
+[data-type="question"]    { --c: var(--gas-mercury); }
+
+[data-urgency="P0"] { --c: var(--gas-neon); }
+[data-urgency="P1"] { --c: var(--gas-sodium); }
+[data-urgency="P2"] { --c: #cfccc5; }
+[data-urgency="P3"] { --c: var(--smoke); }
+
+[data-status="open"]        { --c: var(--filament); }
+[data-status="in_progress"] { --c: var(--gas-argon); }
+[data-status="blocked"]     { --c: var(--gas-neon); }
+[data-status="in_review"]   { --c: var(--gas-sodium); }
+[data-status="done"]        { --c: var(--gas-mercury); }
+[data-status="wontfix"]     { --c: var(--smoke); }
+[data-status="duplicate"]   { --c: var(--smoke); }
+
+[data-rstatus="planned"]     { --c: var(--ash); }
+[data-rstatus="in_progress"] { --c: var(--gas-argon); }
+[data-rstatus="released"]    { --c: var(--gas-mercury); }
+[data-rstatus="cancelled"]   { --c: var(--smoke); }
