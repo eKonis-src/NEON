@@ -90,8 +90,9 @@ def events(items: list[dict]) -> str:
 
 
 def projects(items: list[dict]) -> str:
-    return table(items, [("slug", "SLUG"), ("name", "NAME"), ("version", "VERSION"), ("key_prefix", "KEYS")],
-                 flex="name")
+    rows = [{**p, "completion": (p.get("settings") or {}).get("completion_status", "")} for p in items]
+    return table(rows, [("slug", "SLUG"), ("name", "NAME"), ("version", "VERSION"), ("key_prefix", "KEYS"),
+                        ("completion", "COMPLETION")], flex="name")
 
 
 def releases(items: list[dict]) -> str:

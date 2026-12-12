@@ -239,6 +239,13 @@ def build_parser() -> argparse.ArgumentParser:
         tp.add_argument("--json", dest="json_payload", metavar="FILE",
                         help="read the full payload as JSON from FILE or '-' (flags override)")
     t.add_parser("show").add_argument("key")
+    bf = t.add_parser("brief", help="self-contained Markdown task for a coding agent (problem, verbatim reports"
+                                    " fenced as untrusted data, repro, acceptance criteria, links, repo, branch,"
+                                    " completion rule)")
+    bf.add_argument("key")
+    bf.add_argument("--json", dest="as_json", action="store_true", help="structured JSON (includes the Markdown)")
+    bf.add_argument("--completion", choices=["in_review", "done"],
+                    help="override the project's completion_status setting for this ticket")
     cl = t.add_parser("claim", help="atomically take an open, unassigned ticket: status in_progress +"
                                     " assignee; fails (HTTP 409) if someone else holds it or it isn't open")
     cl.add_argument("key")
@@ -406,6 +413,9 @@ def run(argv=None) -> object:
             return c.request("PATCH", f"/api/v1/tickets/{_q(args.key)}", body)
         if action == "show":
             return c.request("GET", f"/api/v1/tickets/{_q(args.key)}")
+        if action == "brief":
+            return c.request("GET", f"/api/v1/tickets/{_q(args.key)}/brief", query={
+                "format": "json" if args.as_json else "md", "completion_status": args.completion})
         if action == "claim":
             body = _payload(args, {"assignee": "assignee", "comment": "comment",
                                    "expect_version": "expected_version"})
