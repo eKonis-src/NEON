@@ -168,11 +168,17 @@ neon ticket create --title ... --type bug --urgency P1 --release 1.0.1   # or --
 neon ticket update APP-12 --status done --fixed-in a1b2c3 --resolution "Saving large files no longer crashes"
                                                 # create/update print warnings to stderr (also in the JSON "warnings" list),
                                                 # e.g. done without target_release or without fixed_in; the write still happens
+neon ticket claim APP-12 [--assignee bob] [--comment ...]   # atomically take an open, unassigned ticket:
+                                                # in_progress + assignee; 409 if someone else holds it or it isn't open
+neon ticket update APP-12 --add-tag ux,login --remove-tag triage   # edit tags without resending the list
+neon ticket update APP-12 --status in_review --expect-version 7    # alias --if-unchanged: 409 and no change unless
+                                                # the ticket is still at that version (`version` in `ticket show`)
 neon ticket link APP-12 APP-15 --kind blocks    # kinds: relates, blocks, regression_of, duplicate_of
 neon ticket unlink APP-12 APP-15 --kind blocks  # links show up in `ticket show` (both directions)
 neon ticket report APP-12 --feedback "<verbatim>" --source email --reporter bob   # duplicate report: report_count+1
                                                 # --feedback - reads the feedback from stdin
 neon updates --since 24h                        # audit-log activity feed, one line per event on a terminal
+neon updates --after-event 1234                 # events after id 1234, oldest first (gap-free polling cursor)
 neon suggest-release --urgency P2 --type feature
 neon release list | create 1.1.0 | update 1.1.0 --status in_progress | ship 1.1.0 --carry-over-to 1.1.1
                                                 # ship needs an existing release (404 otherwise); --create to make it on the fly
@@ -210,17 +216,19 @@ per-actor token (unknown or revoked → 401). The audit-log actor is derived fro
 | `GET, POST /api/v1/projects` | list / create |
 | `GET, PATCH /api/v1/projects/{slug}` | brief, state, version, name, repo_url |
 | `GET /api/v1/projects/{slug}/summary?stale_days=7` | dashboard, plus `attention` (≤50 items `{kind, key, title, urgency, status, target_release, detail}`, sorted by urgency then kind) and `attention_counts` per kind (uncapped). Kinds: `urgent_not_started` (P0/P1 still open), `urgent_unassigned` (active P0/P1, no assignee), `stale_blocked` (blocked, no update for more than `stale_days`, 1–365, default 7), `released_target` / `cancelled_target` (active, targeting a released / cancelled release), `no_release` (active, no target release; `backlog` counts as scheduled). Closed tickets never appear; `most_reported` = top 5 active tickets with `report_count` > 1 |
-| `GET /api/v1/projects/{slug}/events?since=` | activity feed |
+| `GET /api/v1/projects/{slug}/events?since=&after_id=&limit=` | activity feed, oldest first. Without `after_id`: the newest `limit` (default 200, max 2000) events; `since` is inclusive (`ts >= since`). `after_id` is a cursor: only events with `id > after_id`, the *oldest* `limit` of them, so passing the last `id` you received pages forward with no gaps or repeats (also on `GET /api/v1/tickets/{key}/events`) |
 | `GET /api/v1/projects/{slug}/suggest-release?urgency=&type=` | release suggestion |
 | `GET /api/v1/projects/{slug}/patchnotes?version=\|since=&format=md\|json&include_chores=1&draft=1&with_resolution=1` | patch notes; `draft=1` (needs `version`) previews all non-wontfix/duplicate tickets of the version with their status; `with_resolution=1` appends ` — <resolution_note>` to Markdown lines that have one. JSON items include `fixed_in` and `resolution_note` |
 | `GET, POST /api/v1/projects/{slug}/releases` · `PATCH .../releases/{v}` · `POST .../releases/{v}/ship` | releases (`status: released` only via `.../ship`; POST/PATCH with it → 400; PATCH out of `released` needs `"reopen": true`, else 409) |
-| `GET, POST /api/v1/projects/{slug}/tickets` | filters: `status, urgency, type, release, component, assignee, tag, q, updated_since, sort, limit`. `q` is a full-text search (FTS5, porter stemming) over title, description, raw_feedback, component and tags, every word must match (or equal a ticket key); with `q` results are ordered by relevance (`sort=relevance`, the default then) and carry a `score` (bm25, higher = better); `sort=relevance\|urgency\|updated\|created\|reports` (reports = most reported first), or a comma-separated multi-key order over `release, urgency, status, type, created, updated, reports, key` (natural order: earliest version first with `backlog` then no version last, most urgent, workflow order, A–Z, newest, most reported, lowest key; prefix `-` to reverse), e.g. `sort=release,urgency`. `release` takes several comma-separated values; besides versions: `backlog`, `unset` (no target) and `none`/`unscheduled` (either) |
+| `GET, POST /api/v1/projects/{slug}/tickets` | filters: `status, urgency, type, release, component, assignee, tag, q, updated_since, sort, limit`. `q` is a full-text search (FTS5, porter stemming) over title, description, raw_feedback, component and tags, every word must match (or equal a ticket key); with `q` results are ordered by relevance (`sort=relevance`, the default then) and carry a `score` (bm25, higher = better); `sort=relevance\|urgency\|updated\|created\|reports` (reports = most reported first), or a comma-separated multi-key order over `release, urgency, status, type, created, updated, reports, key` (natural order: earliest version first with `backlog` then no version last, most urgent, workflow order, A–Z, newest, most reported, lowest key; prefix `-` to reverse), e.g. `sort=release,urgency`. `release` takes several comma-separated values; besides versions: `backlog`, `unset` (no target) and `none`/`unscheduled` (either). `updated_since` is inclusive (`updated_at >= updated_since`), see *Polling for changes* |
 | `GET /api/v1/projects/{slug}/stats` | same filters as the ticket list (`status, urgency, type, release, component, assignee, tag, q, updated_since`): `total` and counts `by_type`, `by_urgency`, `by_status` (every value, zeros included), `by_release` (semver order, `backlog`, then `unset`), `by_component`, plus `versions` (every version known to the project, unfiltered) and `facets` (the same `type`, `urgency`, `status`, `release`, `component` counts with that dimension's own filter left out, for filter pickers) |
 | `GET /api/v1/projects/{slug}/changes?release=` | code changes recorded in tickets' `fixed_in`, newest first: pull/merge request URLs (`kind: pull_request`, `number`), else commit SHAs (`commit`), links or notes. Tickets sharing a pull request are grouped: `{id, kind, url, number, commits, raw, releases, last_at, tickets[]}` |
 | `GET /api/v1/projects/{slug}/tickets/similar?text=&status=active\|closed\|all&limit=5` | dedupe: tickets most similar to free text (any significant term may match; stopwords and 1–2 char words dropped), ranked by bm25. Each: `key, title, status, urgency, type, target_release, score` (0..1, relative to the best hit) and `matched_terms`. `limit` 1–50; empty `text` → 400 |
 | `GET, POST /api/v1/tokens` | admin token only (else 403): list per-actor tokens (no secrets) / create `{"name"}` → 201 `{name, token, created_at}`; the token is shown only once |
 | `POST /api/v1/tokens/{name}/revoke` · `POST .../rotate` | admin only: revoke (row kept) / issue a new secret (old one stops working) |
 | `GET, PATCH /api/v1/tickets/{key}` · `POST .../comments` · `GET .../events` | single ticket; GET includes `comments`, `report_count`, `reports` and `links` (`kind, key, title, status, direction`; incoming links use `blocked_by`, `has_regression`, `duplicated_by`) |
+| optimistic concurrency on `PATCH /api/v1/tickets/{key}` | every ticket has an integer `version` (bumped on each change to it, including comments, links and reports); GET/PATCH/claim answer with `ETag: "<version>"`. Send `If-Match: "<version>"` (stale → **412**) or `"expected_version": N` in the body (stale → **409**): the check runs inside the write transaction and a mismatch changes nothing. `If-Match: *` or no header = unconditional. `"add_tags"` / `"remove_tags"` (list or comma string) edit the tag set atomically; they can't be combined with `"tags"` (whole-list replace) and the 30-tag cap is an error (400), not a silent truncation |
+| `POST /api/v1/tickets/{key}/claim` | `{"assignee"?, "comment"?, "expected_version"?}`: atomic claim. Succeeds (200, `status: in_progress`, `assignee` set) only if the ticket is `open` and unassigned, or already assigned to the same assignee (idempotent; a blocked/in_review holder keeps its status); otherwise **409** and nothing changes. Of concurrent claims exactly one wins. `assignee` defaults to the per-actor token's name (admin token / no auth: `X-Neon-Actor`). Honours `If-Match` (412) |
 | `POST /api/v1/tickets/{key}/links` · `POST .../links/remove` | `{"to": "KEY", "kind": "relates\|blocks\|regression_of\|duplicate_of"}`: add (201; 409 if it exists) / remove a link. `duplicate_of` must stay in the same project and mirrors the ticket's `duplicate_of` field; `relates` is symmetric |
 | `POST /api/v1/tickets/{key}/reports` | `{"feedback": "...", "source": "...", "reporter": "..."}` (feedback required): another report of the same issue. Increments `report_count`, bumps `updated_at`, logs a `report` event (body = feedback, field = source, new_value = reporter); returns the ticket (201) |
 
@@ -230,6 +238,21 @@ any versioned patch notes, and a `done` ticket should record `fixed_in`. Tickets
 `fixed_in` (commit SHA, PR URL…, max 500 chars) and `resolution_note` (user-facing, max 5000 chars).
 
 Nothing is ever deleted through the API. Tickets are closed as `done`, `wontfix` or `duplicate`.
+
+### Polling for changes
+
+Every write transaction takes one timestamp after it holds the database write lock, strictly
+greater than any timestamp already committed (at least 1 ms after the newest event, even if the
+wall clock steps back). All `created_at` / `updated_at` / `closed_at` / event `ts` values a
+transaction writes are that timestamp, so timestamp order is commit order. To poll without missing
+anything:
+
+- `updated_since` (and `since`) are inclusive. Use as checkpoint the largest `updated_at` (or event
+  `ts`) you have received, not your own clock: a write in flight while you polled can carry a
+  timestamp a few milliseconds before your clock reading. Tickets at exactly the checkpoint come back
+  again; dedupe by key and `updated_at`.
+- Or follow the audit log with the event-id cursor: `GET .../events?after_id=<last id>`
+  (`neon updates --after-event ID`).
 
 ## Operations
 

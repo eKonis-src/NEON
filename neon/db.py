@@ -156,6 +156,16 @@ MIGRATIONS: dict[int, str | list[str]] = {
     ALTER TABLE tickets ADD COLUMN fixed_in TEXT;
     ALTER TABLE tickets ADD COLUMN resolution_note TEXT;
     """,
+    # NEON-59: optimistic concurrency. `version` starts at 1 and the trigger bumps it on every
+    # UPDATE of a ticket row (whatever code path wrote it), so it is the ticket's ETag.
+    # recursive_triggers is off, so the trigger's own UPDATE does not re-fire it.
+    7: [
+        "ALTER TABLE tickets ADD COLUMN version INTEGER NOT NULL DEFAULT 1",
+        """CREATE TRIGGER tickets_version_au AFTER UPDATE ON tickets
+            WHEN new.version = old.version BEGIN
+            UPDATE tickets SET version = old.version + 1 WHERE id = new.id;
+        END""",
+    ],
 }
 
 SCHEMA_VERSION = max(MIGRATIONS)
@@ -163,7 +173,12 @@ SCHEMA_VERSION = max(MIGRATIONS)
 
 def now() -> str:
     """UTC timestamp, ISO-8601 with milliseconds; lexicographically sortable."""
-    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    return iso(datetime.now(timezone.utc))
+
+
+def iso(dt: datetime) -> str:
+    """Format an aware datetime like `now()` (UTC, milliseconds, trailing Z)."""
+    return dt.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 def connect(path: str) -> sqlite3.Connection:

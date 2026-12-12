@@ -68,6 +68,25 @@ neon ticket update ACME-15 --urgency P1 --release 1.4.1 --rationale "customer es
 neon ticket comment ACME-12 "repro steps confirmed on staging"
 ```
 
+**Starting work: claim, don't just update.** Several agents may pick up the same ticket at once.
+`neon ticket claim ACME-12 [--assignee alice]` atomically moves an open, unassigned ticket to
+`in_progress` with that assignee (default: your token's name); if someone else already holds it,
+or it isn't open, NEON answers HTTP 409 and changes nothing — then pick another ticket or tell the
+user who has it, never override the assignee. Claiming a ticket you already hold is a no-op.
+
+**Concurrent edits.** Every ticket has a `version` (in `neon ticket show`), bumped by any change.
+Edit tags with `--add-tag` / `--remove-tag` (repeatable or comma separated) instead of `--tags`,
+which replaces the whole list and can drop tags another agent just added. When your change depends
+on what you read (e.g. a description rewrite, a status decision), pass `--expect-version N`
+(alias `--if-unchanged N`) with the version you read: on HTTP 409 the ticket changed meanwhile, so
+re-read it, reconsider, and retry; nothing was written.
+
+```bash
+neon ticket claim ACME-12 --comment "taking this"
+neon ticket update ACME-12 --add-tag regression --remove-tag needs-triage
+neon ticket update ACME-12 --description "..." --expect-version 7
+```
+
 Always add a `--comment` explaining *why* for status changes other than starting work, and a
 `--rationale` when you change urgency or release.
 

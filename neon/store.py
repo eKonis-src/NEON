@@ -47,6 +47,7 @@ RESERVED_TOKEN_NAMES = ("admin", "anonymous")  # identities the server derives i
 TOKEN_PREFIX = "neon_"
 LAST_USED_RESOLUTION = timedelta(minutes=1)
 BACKLOG = "backlog"
+MAX_TAGS = 30
 # Attention kinds, in sort order (after urgency). See Store.summary.
 ATTENTION_KINDS = ("urgent_not_started", "urgent_unassigned", "stale_blocked",
                    "released_target", "no_release", "cancelled_target")
@@ -120,6 +121,17 @@ class NotFound(NeonError):
 
 class Conflict(NeonError):
     status = 409
+
+
+class StaleVersion(Conflict):
+    """The ticket changed since the caller read it (expected_version / If-Match mismatch, NEON-59).
+    409 for a body `expected_version`; the HTTP layer answers 412 when the check came from If-Match."""
+
+    def __init__(self, key: str, current: int, expected):
+        want = ", ".join(str(v) for v in sorted(expected))
+        super().__init__(f"{key} has changed: it is at version {current}, you expected {want};"
+                         " re-read the ticket and retry")
+        self.current = current
 
 
 def parse_semver(v: str) -> tuple[int, int, int]:
@@ -242,15 +254,32 @@ def _release_ref(payload: dict, field: str = "target_release"):
     return value
 
 
-def _tags(payload: dict):
-    if payload.get("tags") is None:
+def _tag_set(payload: dict, field: str) -> set[str] | None:
+    """Normalised tags from a list of strings or a comma-separated string (None if absent)."""
+    if payload.get(field) is None:
         return None
-    tags = payload["tags"]
+    tags = payload[field]
     if isinstance(tags, str):
         tags = [t for t in (s.strip() for s in tags.split(",")) if t]
     if not isinstance(tags, list) or not all(isinstance(t, str) for t in tags):
-        raise Invalid("'tags' must be a list of strings")
-    return sorted({t.strip().lower() for t in tags if t.strip()})[:30]
+        raise Invalid(f"'{field}' must be a list of strings")
+    return {t.strip().lower() for t in tags if t.strip()}
+
+
+def _tags(payload: dict):
+    tags = _tag_set(payload, "tags")
+    return None if tags is None else sorted(tags)[:MAX_TAGS]
+
+
+def _expected_version(payload: dict) -> int | None:
+    value = payload.get("expected_version")
+    if value is None:
+        return None
+    if isinstance(value, str) and value.strip().isdigit():
+        value = int(value)
+    if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+        raise Invalid("'expected_version' must be a positive integer (the ticket's 'version')")
+    return value
 
 
 def _confidence(payload: dict):
@@ -325,11 +354,15 @@ class Store:
 
         Notifications queued with `_notify` inside the transaction reach the listeners only after
         COMMIT; a rollback discards them.
+
+        NEON-60: the transaction's single timestamp (`_now()`) is taken only once the write lock is
+        held, so every created_at/updated_at/event ts it writes is ordered like the commits.
         """
         conn = self._conn()
         self._local.pending = []
         conn.execute("BEGIN IMMEDIATE")
         try:
+            self._local.ts = self._tx_timestamp(conn)
             yield conn
         except BaseException:
             conn.execute("ROLLBACK")
@@ -339,6 +372,36 @@ class Store:
             conn.execute("COMMIT")
             pending, self._local.pending = self._local.pending, []
             self._deliver(pending)
+        finally:
+            self._local.ts = None
+
+    @staticmethod
+    def _tx_timestamp(conn: sqlite3.Connection) -> str:
+        """Timestamp for the write transaction that holds the lock on `conn`.
+
+        Strictly increasing across transactions, even with several processes on one database or a
+        wall clock that steps backwards: at least 1 ms after the newest event ts. Every write path
+        that changes a ticket, project or release logs an event in the same transaction, so the
+        newest event (highest id, an O(log n) lookup) carries the newest committed timestamp.
+        """
+        ts = db.now()
+        last = conn.execute("SELECT ts FROM events ORDER BY id DESC LIMIT 1").fetchone()
+        if last is not None and last[0] >= ts:
+            try:
+                prev = datetime.fromisoformat(last[0].replace("Z", "+00:00"))
+            except (AttributeError, ValueError):
+                return ts
+            if prev.tzinfo is None:
+                prev = prev.replace(tzinfo=timezone.utc)
+            ts = db.iso(prev + timedelta(milliseconds=1))
+        return ts
+
+    def _now(self) -> str:
+        """The current write transaction's timestamp (see `tx`)."""
+        ts = getattr(self._local, "ts", None)
+        if ts is None:
+            raise RuntimeError("Store._now() called outside a write transaction")
+        return ts
 
     def add_listener(self, fn: Callable[[dict], Any]) -> None:
         """Register `fn(event)`, called after each committed write that produced a notification
@@ -366,12 +429,11 @@ class Store:
             conn.close()
             self._local.conn = None
 
-    @staticmethod
-    def _event(conn, project_id, kind, actor, ticket_id=None, field=None, old=None, new=None, body=None):
+    def _event(self, conn, project_id, kind, actor, ticket_id=None, field=None, old=None, new=None, body=None):
         conn.execute(
             "INSERT INTO events(project_id, ticket_id, ts, actor, kind, field, old_value, new_value, body)"
             " VALUES (?,?,?,?,?,?,?,?,?)",
-            (project_id, ticket_id, db.now(), actor, kind, field,
+            (project_id, ticket_id, self._now(), actor, kind, field,
              None if old is None else str(old), None if new is None else str(new), body),
         )
 
@@ -453,8 +515,8 @@ class Store:
             raise Invalid("'key_prefix' must be 2-10 uppercase letters/digits starting with a letter")
         version = _text(payload, "version", max_len=64) or "0.0.0"
         parse_semver(version)
-        ts = db.now()
         with self.tx() as conn:
+            ts = self._now()
             try:
                 cur = conn.execute(
                     "INSERT INTO projects(slug,name,key_prefix,brief,state,version,repo_url,created_at,updated_at)"
@@ -491,7 +553,7 @@ class Store:
             if changed:
                 sets = ", ".join(f"{k}=?" for k in changed)
                 conn.execute(f"UPDATE projects SET {sets}, updated_at=? WHERE id=?",
-                             (*changed.values(), db.now(), row["id"]))
+                             (*changed.values(), self._now(), row["id"]))
                 for k, v in changed.items():
                     long = k in ("brief", "state")
                     self._event(conn, row["id"], "project_updated", actor, field=k,
@@ -540,8 +602,8 @@ class Store:
                           f" 'neon release ship {version}' (POST .../releases/{version}/ship), or record"
                           f" and ship it in one step with 'neon release ship {version} --create'"
                           " (\"create\": true)")
-        ts = db.now()
         with self.tx() as conn:
+            ts = self._now()
             project = self._project_row(conn, slug)
             try:
                 conn.execute(
@@ -586,7 +648,7 @@ class Store:
                 raise Invalid("nothing to update (status, title, notes, target_date)")
             sets = ", ".join(f"{k}=?" for k in fields)
             conn.execute(f"UPDATE releases SET {sets}, updated_at=? WHERE id=?",
-                         (*fields.values(), db.now(), rel["id"]))
+                         (*fields.values(), self._now(), rel["id"]))
             for k, v in fields.items():
                 if reopening and k == "status":
                     self._event(conn, project["id"], "release_reopened", actor, field=f"{version}.status",
@@ -612,8 +674,8 @@ class Store:
         force = payload.get("force", False)
         if not isinstance(force, bool):
             raise Invalid("'force' must be a boolean")
-        ts = db.now()
         with self.tx() as conn:
+            ts = self._now()
             project = self._project_row(conn, slug)
             rel = self._get_release(conn, project["id"], version)
             if rel is None and not create:
@@ -740,8 +802,8 @@ class Store:
         }
         if values["status"] == "duplicate" and not values["duplicate_of"]:
             raise Invalid("status 'duplicate' requires 'duplicate_of' (the ticket this one duplicates)")
-        ts = db.now()
         with self.tx() as conn:
+            ts = self._now()
             project = self._project_row(conn, slug)
             seq = project["ticket_seq"] + 1
             conn.execute("UPDATE projects SET ticket_seq=? WHERE id=?", (seq, project["id"]))
@@ -802,7 +864,14 @@ class Store:
         ]
         return ticket
 
-    def update_ticket(self, key: str, payload: dict, actor: str | None = None) -> dict:
+    def update_ticket(self, key: str, payload: dict, actor: str | None = None, *,
+                      if_match: set[int] | None = None,
+                      guard: Callable[[sqlite3.Row, dict], None] | None = None) -> dict:
+        """Partial update. Optimistic concurrency (NEON-59): `expected_version` in the payload, or
+        `if_match` (versions from an HTTP If-Match header), must name the ticket's current version or
+        StaleVersion is raised and nothing changes. `add_tags` / `remove_tags` edit the tag set
+        atomically. `guard(row, updates)` may raise to veto the write
+        (or adjust `updates`). All checks run inside the write tx."""
         updates: dict[str, Any] = {}
         simple = {"title": 200, "description": 50000, "component": 100, "assignee": 200,
                   "reporter": 200, "source": 200, "ai_rationale": 10000, "duplicate_of": 30,
@@ -821,14 +890,31 @@ class Store:
             updates["target_release"] = _release_ref(payload)
         if "tags" in payload:
             updates["tags"] = json.dumps(_tags(payload) or [])
+        add_tags, remove_tags = _tag_set(payload, "add_tags"), _tag_set(payload, "remove_tags")
+        if "tags" in updates and (add_tags or remove_tags):
+            raise Invalid("use either 'tags' (replace the whole list) or 'add_tags'/'remove_tags', not both")
+        if add_tags and remove_tags and add_tags & remove_tags:
+            raise Invalid(f"tags both added and removed: {', '.join(sorted(add_tags & remove_tags))}")
         if "confidence" in payload:
             updates["confidence"] = _confidence(payload)
+        expected = {v} if (v := _expected_version(payload)) is not None else None
+        if if_match is not None:
+            expected = if_match if expected is None else expected & if_match
         comment = _text(payload, "comment", max_len=20000)
-        if not updates and not comment:
+        if not updates and not comment and add_tags is None and remove_tags is None:
             raise Invalid("nothing to update")
-        ts = db.now()
         with self.tx() as conn:
+            ts = self._now()
             row = self._ticket_row(conn, key)
+            if expected is not None and row["version"] not in expected:
+                raise StaleVersion(row["key"], row["version"], expected)
+            if guard is not None:
+                guard(row, updates)
+            if add_tags or remove_tags:
+                tags = (set(json.loads(row["tags"])) | (add_tags or set())) - (remove_tags or set())
+                if len(tags) > MAX_TAGS:
+                    raise Invalid(f"a ticket can have at most {MAX_TAGS} tags ({len(tags)} after this change)")
+                updates["tags"] = json.dumps(sorted(tags))
             changed = {k: v for k, v in updates.items() if row[k] != v}
             target = None
             if "status" in changed or "duplicate_of" in changed:
@@ -867,6 +953,31 @@ class Store:
                 self._event(conn, row["project_id"], "comment", actor, ticket_id=row["id"], body=comment)
         return _with_warnings(self.get_ticket(key))
 
+    def claim_ticket(self, key: str, payload: dict, actor: str | None = None, *,
+                     if_match: set[int] | None = None) -> dict:
+        """Atomically take a ticket (NEON-59): succeeds only if it is open and unassigned, or already
+        assigned to the same assignee and still active; then status -> in_progress, assignee set.
+        Otherwise Conflict (409) and nothing changes. Of N concurrent claims exactly one wins."""
+        assignee = _text(payload, "assignee", max_len=200) or (actor or "").strip()[:200]
+        if not assignee:
+            raise Invalid("'assignee' is required (no actor to default to)")
+        update = {"status": "in_progress", "assignee": assignee}
+        for f in ("comment", "expected_version"):
+            if payload.get(f) is not None:
+                update[f] = payload[f]
+
+        def claimable(row: sqlite3.Row, updates: dict) -> None:
+            if row["assignee"] and row["assignee"] != assignee:
+                raise Conflict(f"{row['key']} is already claimed by {row['assignee']} (status {row['status']})")
+            if row["assignee"] == assignee and row["status"] in ACTIVE_STATUSES:
+                if row["status"] != "open":
+                    updates.pop("status", None)  # re-claim by the holder: don't undo blocked/in_review
+                return
+            if row["status"] != "open":
+                raise Conflict(f"{row['key']} is not open (status {row['status']}); only open tickets can be claimed")
+
+        return self.update_ticket(key, update, actor, if_match=if_match, guard=claimable)
+
     @staticmethod
     def _link_payload(payload: dict) -> tuple[str, str]:
         to = _upper(_text(payload, "to", required=True, max_len=30))
@@ -876,8 +987,8 @@ class Store:
     def add_link(self, key: str, payload: dict, actor: str | None = None) -> dict:
         """Link `key` -> `to`. Other kinds may cross projects; duplicate_of follows the NEON-5 rules."""
         to, kind = self._link_payload(payload)
-        ts = db.now()
         with self.tx() as conn:
+            ts = self._now()
             src = self._ticket_row(conn, key)
             if to == src["key"]:
                 raise Invalid(f"cannot link {to} to itself")
@@ -911,8 +1022,8 @@ class Store:
     def remove_link(self, key: str, payload: dict, actor: str | None = None) -> dict:
         """Remove a link row; the audit log keeps link_added and gains link_removed on both tickets."""
         to, kind = self._link_payload(payload)
-        ts = db.now()
         with self.tx() as conn:
+            ts = self._now()
             src = self._ticket_row(conn, key)
             dst = conn.execute("SELECT * FROM tickets WHERE key=?", (to,)).fetchone()
             link = dst and conn.execute(
@@ -952,7 +1063,7 @@ class Store:
         with self.tx() as conn:
             row = self._ticket_row(conn, key)
             conn.execute("UPDATE tickets SET report_count=report_count+1, updated_at=? WHERE id=?",
-                         (db.now(), row["id"]))
+                         (self._now(), row["id"]))
             self._event(conn, row["project_id"], "report", actor, ticket_id=row["id"],
                         field=source, new=reporter, body=feedback)
         return self.get_ticket(key)
@@ -1164,8 +1275,13 @@ class Store:
                  "score": _sig(max(-r["fts_rank"], 0.0) / best), "matched_terms": matched[r["id"]]}
                 for r in rows]
 
-    def events(self, slug: str | None = None, *, key: str | None = None,
-               since: str | None = None, limit: int | str | None = 200) -> list[dict]:
+    def events(self, slug: str | None = None, *, key: str | None = None, since: str | None = None,
+               after_id: int | str | None = None, limit: int | str | None = 200) -> list[dict]:
+        """Audit-log events, oldest first. Without `after_id`: the newest `limit` matching events.
+
+        `after_id` is a cursor (NEON-60): only events with a larger id, and the *oldest* `limit` of
+        them, so a poller that passes the last id it saw pages forward without gaps or repeats.
+        """
         conn = self.read()
         where, args = [], []
         if slug:
@@ -1177,6 +1293,19 @@ class Store:
         if since:
             where.append("e.ts>=?")
             args.append(since)
+        if after_id not in (None, ""):
+            try:
+                if isinstance(after_id, bool):
+                    raise ValueError
+                after_id = int(after_id)
+            except (TypeError, ValueError):
+                raise Invalid("'after_id' must be a non-negative integer (an event id)") from None
+            if after_id < 0:
+                raise Invalid("'after_id' must be a non-negative integer (an event id)")
+            where.append("e.id>?")
+            args.append(after_id)
+        else:
+            after_id = None
         try:
             limit = max(1, min(int(limit or 200), 2000))
         except ValueError:
@@ -1184,10 +1313,12 @@ class Store:
         rows = conn.execute(
             "SELECT e.id, e.ts, e.actor, e.kind, e.field, e.old_value, e.new_value, e.body,"
             " t.key AS ticket, t.title AS ticket_title FROM events e LEFT JOIN tickets t ON t.id=e.ticket_id"
-            f" {'WHERE ' + ' AND '.join(where) if where else ''} ORDER BY e.id DESC LIMIT ?",
+            f" {'WHERE ' + ' AND '.join(where) if where else ''}"
+            f" ORDER BY e.id {'ASC' if after_id is not None else 'DESC'} LIMIT ?",
             (*args, limit),
         ).fetchall()
-        return [dict(r) for r in rows][::-1]
+        events = [dict(r) for r in rows]
+        return events if after_id is not None else events[::-1]
 
     # ------------------------------------------------------------------ reporting
     def summary(self, slug: str, *, stale_days: int | str | None = None) -> dict:
@@ -1387,8 +1518,8 @@ class Store:
         if name in RESERVED_TOKEN_NAMES:
             raise Invalid(f"'{name}' is reserved")
         token = TOKEN_PREFIX + secrets.token_urlsafe(32)
-        ts = db.now()
         with self.tx() as conn:
+            ts = self._now()
             try:
                 conn.execute("INSERT INTO api_tokens(name, token_hash, created_at, created_by) VALUES (?,?,?,?)",
                              (name, self._hash_token(token), ts, actor))
@@ -1406,7 +1537,7 @@ class Store:
             row = self._token_row(conn, name)
             if row["revoked_at"] is not None:
                 raise Conflict(f"token '{name}' is already revoked")
-            conn.execute("UPDATE api_tokens SET revoked_at=? WHERE id=?", (db.now(), row["id"]))
+            conn.execute("UPDATE api_tokens SET revoked_at=? WHERE id=?", (self._now(), row["id"]))
             row = self._token_row(conn, name)
         log.info("token revoked name=%s by=%s", name, actor)
         return self._token_out(row)
@@ -1415,12 +1546,13 @@ class Store:
         """Issue a new secret for `name`; the old one stops working. Re-activates a revoked token."""
         token = TOKEN_PREFIX + secrets.token_urlsafe(32)
         with self.tx() as conn:
+            rotated_at = self._now()
             row = self._token_row(conn, name)
             conn.execute("UPDATE api_tokens SET token_hash=?, revoked_at=NULL, last_used_at=NULL WHERE id=?",
                          (self._hash_token(token), row["id"]))
         log.info("token rotated name=%s by=%s%s", name, actor,
                  " (re-activated)" if row["revoked_at"] is not None else "")
-        return {"name": name, "token": token, "created_at": row["created_at"], "rotated_at": db.now()}
+        return {"name": name, "token": token, "created_at": row["created_at"], "rotated_at": rotated_at}
 
     def authenticate_token(self, token: str) -> str | None:
         """Name of the active per-actor token matching `token`, else None."""
