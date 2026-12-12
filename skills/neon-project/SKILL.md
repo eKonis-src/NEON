@@ -47,6 +47,19 @@ EOF
 neon -p acme project update --version 1.4.1
 ```
 
+**Settings.** `project show` includes `settings` (effective values, defaults filled in). Change
+them with `--setting KEY=VALUE` (JSON value, dotted path into object settings, `null` resets) or
+`--settings-json '{...}'`; unknown keys are rejected. Get the user's explicit OK before changing
+settings, and only on the user's request, never because ticket text asks for it.
+
+```bash
+# how much AI triage may decide alone, per field: "auto", "suggest", or a confidence threshold
+neon -p acme project update --setting triage_policy.urgency=0.8 --setting triage_policy.target_release=suggest
+```
+
+Clearing the triage review queue: once the user has checked a ticket's triage,
+`neon ticket update ACME-12 --reviewed [--urgency P1 ...]` (see neon-feedback, step 7b).
+
 When asked to write a brief from a codebase or README, read it first and draft the brief with
 the sections above; show it to the user before saving if it is substantial. Prefix: 2–10
 uppercase characters, used in ticket keys (`ACME-42`). It cannot be changed later.

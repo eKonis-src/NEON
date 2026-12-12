@@ -50,6 +50,37 @@ neon -p myapp project update --state "Beta. 1.1.0 in progress. Release freeze fr
 
 Set `default_project` in `~/.config/neon/config.json` so you can drop `-p`.
 
+### Project settings
+
+Each project has a `settings` object of documented keys (unknown keys and bad values are rejected
+with 400; `GET /api/v1/meta` lists them with their defaults). The API always returns the effective
+settings (stored values over the defaults).
+
+| key | default | meaning |
+|-----|---------|---------|
+| `triage_policy` | every field `{"auto_apply_min_confidence": 0.6}` | how much the AI triage may decide on its own, per field (`type`, `urgency`, `target_release`): `"auto"` applies the AI's value, `"suggest"` always queues it for human review, `{"auto_apply_min_confidence": N}` (or just `N`) queues it when the ticket's `confidence` is below N |
+
+```bash
+neon project update --setting triage_policy.urgency=0.8 --setting triage_policy.type=auto
+neon project update --setting triage_policy.target_release=suggest
+neon project update --settings-json '{"triage_policy": {"type": "suggest", "urgency": "suggest", "target_release": "suggest"}}'
+neon project update --setting triage_policy=null      # back to the default (null resets a key or one field)
+```
+
+`--setting KEY=VALUE` takes JSON values (anything that doesn't parse is a string) and dotted paths
+into object settings; `--settings-json` takes a JSON object (or `-` for stdin). Changes are logged as
+`project_updated` events with the old and new settings.
+
+**Triage review queue.** A ticket filed by AI triage (it has a `confidence` or an `ai_rationale`)
+whose fields the project's `triage_policy` does not let through gets `needs_review: true`; the create
+response lists the `review_reasons` (e.g. `urgency: confidence 0.7 < 0.8`) and a `review_requested`
+event records them. Tickets a person classifies by hand (no confidence, no rationale) are never
+queued. Active tickets awaiting review show up in `neon summary` as the `needs_review` attention kind
+and in `neon ticket list --needs-review`. Clear the flag once a human has checked (or corrected) the
+triage: `neon ticket update APP-12 --reviewed [--urgency P1]`. `--needs-review` queues a ticket by
+hand (on create it overrides the policy either way, as does `"needs_review"` in the payload). A new
+team can start with everything on `suggest` and loosen fields as triage proves reliable.
+
 ### Tokens and who shows up in the audit log
 
 There are two kinds of bearer token:
@@ -171,6 +202,9 @@ neon ticket update APP-12 --status done --fixed-in a1b2c3 --resolution "Saving l
 neon ticket claim APP-12 [--assignee bob] [--comment ...]   # atomically take an open, unassigned ticket:
                                                 # in_progress + assignee; 409 if someone else holds it or it isn't open
 neon ticket update APP-12 --add-tag ux,login --remove-tag triage   # edit tags without resending the list
+neon ticket list --needs-review                 # triage review queue (see Project settings)
+neon ticket update APP-12 --reviewed            # a human checked the triage: clear needs_review
+neon project update --setting triage_policy.urgency=0.8   # project settings: --setting KEY=VALUE / --settings-json
 neon ticket update APP-12 --status in_review --expect-version 7    # alias --if-unchanged: 409 and no change unless
                                                 # the ticket is still at that version (`version` in `ticket show`)
 neon ticket link APP-12 APP-15 --kind blocks    # kinds: relates, blocks, regression_of, duplicate_of
@@ -212,21 +246,21 @@ per-actor token (unknown or revoked → 401). The audit-log actor is derived fro
 | `GET /readyz` | readiness: DB reachable and writable, schema current, disk space, backup age. `ok` / `degraded` → 200, `fail` → 503 |
 | `GET /metrics` | Prometheus text: ticket gauges, DB size, backup age, uptime, webhook counters (when enabled). Open unless `NEON_METRICS_TOKEN` is set; then it needs `Authorization: Bearer` with that token (or the main token) |
 | `GET /`, `GET /ui/*` | web UI static files (no auth: they hold no data; the page calls `/api/v1` with the user's token). Served with a strict CSP. `NEON_WEB_DIR` overrides the folder, `off` disables |
-| `GET /api/v1/meta` | enumerations for clients (types, urgencies, statuses, active/closed statuses, release statuses, link kinds, sort keys, attention kinds), server version, and the caller's `identity` |
+| `GET /api/v1/meta` | enumerations for clients (types, urgencies, statuses, active/closed statuses, release statuses, link kinds, sort keys, attention kinds), `project_settings` (each settings key with its `default` and `description`), server version, and the caller's `identity` |
 | `GET, POST /api/v1/projects` | list / create |
-| `GET, PATCH /api/v1/projects/{slug}` | brief, state, version, name, repo_url |
-| `GET /api/v1/projects/{slug}/summary?stale_days=7` | dashboard, plus `attention` (≤50 items `{kind, key, title, urgency, status, target_release, detail}`, sorted by urgency then kind) and `attention_counts` per kind (uncapped). Kinds: `urgent_not_started` (P0/P1 still open), `urgent_unassigned` (active P0/P1, no assignee), `stale_blocked` (blocked, no update for more than `stale_days`, 1–365, default 7), `released_target` / `cancelled_target` (active, targeting a released / cancelled release), `no_release` (active, no target release; `backlog` counts as scheduled). Closed tickets never appear; `most_reported` = top 5 active tickets with `report_count` > 1 |
+| `GET, PATCH /api/v1/projects/{slug}` | brief, state, version, name, repo_url, `settings`. GET returns the effective settings; PATCH `{"settings": {...}}` merges by key: a key replaces that setting, `null` resets it to the default, and a dotted key (`"triage_policy.urgency": 0.8`) sets or resets one field. Unknown keys / invalid values → 400. Also accepted on `POST /api/v1/projects` |
+| `GET /api/v1/projects/{slug}/summary?stale_days=7` | dashboard, plus `attention` (≤50 items `{kind, key, title, urgency, status, target_release, detail}`, sorted by urgency then kind) and `attention_counts` per kind (uncapped). Kinds: `urgent_not_started` (P0/P1 still open), `urgent_unassigned` (active P0/P1, no assignee), `needs_review` (active, triage awaiting human review, see *Project settings*), `stale_blocked` (blocked, no update for more than `stale_days`, 1–365, default 7), `released_target` / `cancelled_target` (active, targeting a released / cancelled release), `no_release` (active, no target release; `backlog` counts as scheduled). Closed tickets never appear; `most_reported` = top 5 active tickets with `report_count` > 1 |
 | `GET /api/v1/projects/{slug}/events?since=&after_id=&limit=` | activity feed, oldest first. Without `after_id`: the newest `limit` (default 200, max 2000) events; `since` is inclusive (`ts >= since`). `after_id` is a cursor: only events with `id > after_id`, the *oldest* `limit` of them, so passing the last `id` you received pages forward with no gaps or repeats (also on `GET /api/v1/tickets/{key}/events`) |
 | `GET /api/v1/projects/{slug}/suggest-release?urgency=&type=` | release suggestion |
 | `GET /api/v1/projects/{slug}/patchnotes?version=\|since=&format=md\|json&include_chores=1&draft=1&with_resolution=1` | patch notes; `draft=1` (needs `version`) previews all non-wontfix/duplicate tickets of the version with their status; `with_resolution=1` appends ` — <resolution_note>` to Markdown lines that have one. JSON items include `fixed_in` and `resolution_note` |
 | `GET, POST /api/v1/projects/{slug}/releases` · `PATCH .../releases/{v}` · `POST .../releases/{v}/ship` | releases (`status: released` only via `.../ship`; POST/PATCH with it → 400; PATCH out of `released` needs `"reopen": true`, else 409) |
-| `GET, POST /api/v1/projects/{slug}/tickets` | filters: `status, urgency, type, release, component, assignee, tag, q, updated_since, sort, limit`. `q` is a full-text search (FTS5, porter stemming) over title, description, raw_feedback, component and tags, every word must match (or equal a ticket key); with `q` results are ordered by relevance (`sort=relevance`, the default then) and carry a `score` (bm25, higher = better); `sort=relevance\|urgency\|updated\|created\|reports` (reports = most reported first), or a comma-separated multi-key order over `release, urgency, status, type, created, updated, reports, key` (natural order: earliest version first with `backlog` then no version last, most urgent, workflow order, A–Z, newest, most reported, lowest key; prefix `-` to reverse), e.g. `sort=release,urgency`. `release` takes several comma-separated values; besides versions: `backlog`, `unset` (no target) and `none`/`unscheduled` (either). `updated_since` is inclusive (`updated_at >= updated_since`), see *Polling for changes* |
+| `GET, POST /api/v1/projects/{slug}/tickets` | filters: `status, urgency, type, release, component, assignee, tag, needs_review, q, updated_since, sort, limit` (`needs_review=true\|false`: the triage review queue). POST computes `needs_review` from the project's `triage_policy` (an explicit `"needs_review": true\|false` wins) and returns `review_reasons`. `q` is a full-text search (FTS5, porter stemming) over title, description, raw_feedback, component and tags, every word must match (or equal a ticket key); with `q` results are ordered by relevance (`sort=relevance`, the default then) and carry a `score` (bm25, higher = better); `sort=relevance\|urgency\|updated\|created\|reports` (reports = most reported first), or a comma-separated multi-key order over `release, urgency, status, type, created, updated, reports, key` (natural order: earliest version first with `backlog` then no version last, most urgent, workflow order, A–Z, newest, most reported, lowest key; prefix `-` to reverse), e.g. `sort=release,urgency`. `release` takes several comma-separated values; besides versions: `backlog`, `unset` (no target) and `none`/`unscheduled` (either). `updated_since` is inclusive (`updated_at >= updated_since`), see *Polling for changes* |
 | `GET /api/v1/projects/{slug}/stats` | same filters as the ticket list (`status, urgency, type, release, component, assignee, tag, q, updated_since`): `total` and counts `by_type`, `by_urgency`, `by_status` (every value, zeros included), `by_release` (semver order, `backlog`, then `unset`), `by_component`, plus `versions` (every version known to the project, unfiltered) and `facets` (the same `type`, `urgency`, `status`, `release`, `component` counts with that dimension's own filter left out, for filter pickers) |
 | `GET /api/v1/projects/{slug}/changes?release=` | code changes recorded in tickets' `fixed_in`, newest first: pull/merge request URLs (`kind: pull_request`, `number`), else commit SHAs (`commit`), links or notes. Tickets sharing a pull request are grouped: `{id, kind, url, number, commits, raw, releases, last_at, tickets[]}` |
 | `GET /api/v1/projects/{slug}/tickets/similar?text=&status=active\|closed\|all&limit=5` | dedupe: tickets most similar to free text (any significant term may match; stopwords and 1–2 char words dropped), ranked by bm25. Each: `key, title, status, urgency, type, target_release, score` (0..1, relative to the best hit) and `matched_terms`. `limit` 1–50; empty `text` → 400 |
 | `GET, POST /api/v1/tokens` | admin token only (else 403): list per-actor tokens (no secrets) / create `{"name"}` → 201 `{name, token, created_at}`; the token is shown only once |
 | `POST /api/v1/tokens/{name}/revoke` · `POST .../rotate` | admin only: revoke (row kept) / issue a new secret (old one stops working) |
-| `GET, PATCH /api/v1/tickets/{key}` · `POST .../comments` · `GET .../events` | single ticket; GET includes `comments`, `report_count`, `reports` and `links` (`kind, key, title, status, direction`; incoming links use `blocked_by`, `has_regression`, `duplicated_by`) |
+| `GET, PATCH /api/v1/tickets/{key}` · `POST .../comments` · `GET .../events` | single ticket (PATCH `"needs_review": false` = triage reviewed); GET includes `comments`, `report_count`, `reports` and `links` (`kind, key, title, status, direction`; incoming links use `blocked_by`, `has_regression`, `duplicated_by`) |
 | optimistic concurrency on `PATCH /api/v1/tickets/{key}` | every ticket has an integer `version` (bumped on each change to it, including comments, links and reports); GET/PATCH/claim answer with `ETag: "<version>"`. Send `If-Match: "<version>"` (stale → **412**) or `"expected_version": N` in the body (stale → **409**): the check runs inside the write transaction and a mismatch changes nothing. `If-Match: *` or no header = unconditional. `"add_tags"` / `"remove_tags"` (list or comma string) edit the tag set atomically; they can't be combined with `"tags"` (whole-list replace) and the 30-tag cap is an error (400), not a silent truncation |
 | `POST /api/v1/tickets/{key}/claim` | `{"assignee"?, "comment"?, "expected_version"?}`: atomic claim. Succeeds (200, `status: in_progress`, `assignee` set) only if the ticket is `open` and unassigned, or already assigned to the same assignee (idempotent; a blocked/in_review holder keeps its status); otherwise **409** and nothing changes. Of concurrent claims exactly one wins. `assignee` defaults to the per-actor token's name (admin token / no auth: `X-Neon-Actor`). Honours `If-Match` (412) |
 | `POST /api/v1/tickets/{key}/links` · `POST .../links/remove` | `{"to": "KEY", "kind": "relates\|blocks\|regression_of\|duplicate_of"}`: add (201; 409 if it exists) / remove a link. `duplicate_of` must stay in the same project and mirrors the ticket's `duplicate_of` field; `relates` is symmetric |

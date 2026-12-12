@@ -49,7 +49,7 @@ LAST_USED_RESOLUTION = timedelta(minutes=1)
 BACKLOG = "backlog"
 MAX_TAGS = 30
 # Attention kinds, in sort order (after urgency). See Store.summary.
-ATTENTION_KINDS = ("urgent_not_started", "urgent_unassigned", "stale_blocked",
+ATTENTION_KINDS = ("urgent_not_started", "urgent_unassigned", "needs_review", "stale_blocked",
                    "released_target", "no_release", "cancelled_target")
 ATTENTION_LIMIT = 50
 DEFAULT_STALE_DAYS = 7
@@ -294,6 +294,118 @@ def _confidence(payload: dict):
     return c
 
 
+def _bool(payload: dict, field: str) -> bool | None:
+    value = payload.get(field)
+    if value is None:
+        return None
+    if not isinstance(value, bool):
+        raise Invalid(f"'{field}' must be true or false")
+    return value
+
+
+# ---------------------------------------------------------------------- per-project settings (NEON-26)
+# `projects.settings` holds a JSON object of the keys below. Unknown keys and invalid values are
+# rejected (400). The API always returns the effective settings: stored values over the defaults.
+TRIAGE_FIELDS = ("type", "urgency", "target_release")
+TRIAGE_MODES = ("auto", "suggest")
+DEFAULT_MIN_CONFIDENCE = 0.6  # the threshold the neon-feedback skill used to hard-code
+
+
+def _triage_rule(field: str, value):
+    """'auto' | 'suggest' | {"auto_apply_min_confidence": 0..1} (a bare number is shorthand)."""
+    if value in TRIAGE_MODES:
+        return value
+    if isinstance(value, dict) and set(value) == {"auto_apply_min_confidence"}:
+        value = value["auto_apply_min_confidence"]
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= 1:
+        return {"auto_apply_min_confidence": float(value)}
+    raise Invalid(f"triage_policy.{field} must be 'auto', 'suggest' or {{\"auto_apply_min_confidence\": 0..1}}"
+                  f" (got {json.dumps(value)})")
+
+
+def _triage_policy(value) -> dict:
+    if not isinstance(value, dict):
+        raise Invalid("'triage_policy' must be an object keyed by field: " + ", ".join(TRIAGE_FIELDS))
+    unknown = sorted(set(value) - set(TRIAGE_FIELDS))
+    if unknown:
+        raise Invalid(f"triage_policy has unknown field(s) {', '.join(unknown)}"
+                      f" (known: {', '.join(TRIAGE_FIELDS)})")
+    return {f: _triage_rule(f, v) for f, v in value.items()}
+
+
+# key -> (default, normalise(value) -> stored value, description). A dict default is merged with the
+# stored value key by key, so a project can override one field of triage_policy only.
+SETTINGS: dict[str, tuple[Any, Callable[[Any], Any], str]] = {
+    "triage_policy": (
+        {f: {"auto_apply_min_confidence": DEFAULT_MIN_CONFIDENCE} for f in TRIAGE_FIELDS},
+        _triage_policy,
+        "per triage field (type, urgency, target_release): 'auto' (apply the AI's value), 'suggest' (always"
+        " queue for human review) or {auto_apply_min_confidence: N} (review when the ticket's confidence is"
+        " below N). Tickets filed by AI triage that the policy does not let through get needs_review=true.",
+    ),
+}
+
+
+def effective_settings(stored: dict) -> dict:
+    out = {}
+    for key, (default, _norm, _doc) in SETTINGS.items():
+        if isinstance(default, dict):
+            out[key] = json.loads(json.dumps({**default, **(stored.get(key) or {})}))
+        else:
+            out[key] = stored.get(key, default)
+    return out
+
+
+def merge_settings(stored: dict, patch) -> dict:
+    """Apply a settings patch: {key: value} replaces a key, {key: null} resets it to the default,
+    and a dotted key ("triage_policy.urgency") sets or (null) resets one field of an object setting."""
+    if not isinstance(patch, dict):
+        raise Invalid("'settings' must be a JSON object")
+    out = json.loads(json.dumps(stored))
+    for raw_key, value in patch.items():
+        key, _, sub = str(raw_key).partition(".")
+        if key not in SETTINGS:
+            raise Invalid(f"unknown setting {raw_key!r} (known: {', '.join(SETTINGS)})")
+        default, norm, _doc = SETTINGS[key]
+        if sub:
+            if not isinstance(default, dict) or "." in sub:
+                raise Invalid(f"setting {raw_key!r}: only one level of object settings can be set by path")
+            current = dict(out.get(key) or {})
+            if value is None:
+                current.pop(sub, None)
+            else:
+                current[sub] = value
+            value = current or None
+        if value is None:
+            out.pop(key, None)
+        else:
+            out[key] = norm(value)
+    return out
+
+
+def review_reasons(policy: dict, ticket: dict) -> list[str]:
+    """Why an AI-triaged ticket needs a human look under `policy` ([] = it can be applied as is).
+    A ticket counts as AI-triaged when it carries a `confidence` or an `ai_rationale`; tickets a
+    person classified by hand are never queued by the policy."""
+    confidence = ticket.get("confidence")
+    if confidence is None and not ticket.get("ai_rationale"):
+        return []
+    reasons = []
+    for field in TRIAGE_FIELDS:
+        if ticket.get(field) is None:
+            continue  # nothing was decided for this field (e.g. no target release)
+        rule = policy.get(field, "auto")
+        if rule == "suggest":
+            reasons.append(f"{field}: policy is 'suggest'")
+        elif isinstance(rule, dict):
+            need = rule["auto_apply_min_confidence"]
+            if confidence is None:
+                reasons.append(f"{field}: no confidence given (auto-apply needs >= {need:g})")
+            elif confidence < need:
+                reasons.append(f"{field}: confidence {confidence:g} < {need:g}")
+    return reasons
+
+
 def _upper(value: str | None) -> str | None:
     return value.upper() if value else value
 
@@ -325,6 +437,10 @@ def _row(row: sqlite3.Row | None) -> dict | None:
     d = dict(row)
     if "tags" in d and isinstance(d["tags"], str):
         d["tags"] = json.loads(d["tags"])
+    if "settings" in d and isinstance(d["settings"], str):
+        d["settings"] = effective_settings(json.loads(d["settings"] or "{}"))
+    if "needs_review" in d:
+        d["needs_review"] = bool(d["needs_review"])
     d.pop("ticket_seq", None)
     return d
 
@@ -515,15 +631,16 @@ class Store:
             raise Invalid("'key_prefix' must be 2-10 uppercase letters/digits starting with a letter")
         version = _text(payload, "version", max_len=64) or "0.0.0"
         parse_semver(version)
+        settings = merge_settings({}, payload.get("settings") or {})
         with self.tx() as conn:
             ts = self._now()
             try:
                 cur = conn.execute(
-                    "INSERT INTO projects(slug,name,key_prefix,brief,state,version,repo_url,created_at,updated_at)"
-                    " VALUES (?,?,?,?,?,?,?,?,?)",
+                    "INSERT INTO projects(slug,name,key_prefix,brief,state,version,repo_url,settings,"
+                    "created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
                     (slug, name, prefix, _text(payload, "brief", max_len=50000) or "",
                      _text(payload, "state", max_len=50000) or "", version,
-                     _text(payload, "repo_url", max_len=500), ts, ts),
+                     _text(payload, "repo_url", max_len=500), json.dumps(settings, sort_keys=True), ts, ts),
                 )
             except sqlite3.IntegrityError:
                 raise Conflict(f"project slug '{slug}' or key prefix '{prefix}' already exists") from None
@@ -545,10 +662,15 @@ class Store:
         if "version" in payload:
             fields["version"] = _text(payload, "version", required=True, max_len=64)
             parse_semver(fields["version"])
-        if not fields:
-            raise Invalid("nothing to update (name, brief, state, version, repo_url)")
+        if "settings" in payload and not isinstance(payload["settings"], dict):
+            raise Invalid("'settings' must be a JSON object")
+        if not fields and not payload.get("settings"):
+            raise Invalid("nothing to update (name, brief, state, version, repo_url, settings)")
         with self.tx() as conn:
             row = self._project_row(conn, slug)
+            if payload.get("settings"):  # merged inside the tx so concurrent patches of other keys survive
+                fields["settings"] = json.dumps(merge_settings(json.loads(row["settings"] or "{}"),
+                                                               payload["settings"]), sort_keys=True)
             changed = {k: v for k, v in fields.items() if row[k] != v}
             if changed:
                 sets = ", ".join(f"{k}=?" for k in changed)
@@ -802,9 +924,13 @@ class Store:
         }
         if values["status"] == "duplicate" and not values["duplicate_of"]:
             raise Invalid("status 'duplicate' requires 'duplicate_of' (the ticket this one duplicates)")
+        explicit_review = _bool(payload, "needs_review")
         with self.tx() as conn:
             ts = self._now()
             project = self._project_row(conn, slug)
+            policy = effective_settings(json.loads(project["settings"] or "{}"))["triage_policy"]
+            reasons = review_reasons(policy, values)
+            values["needs_review"] = int(bool(reasons) if explicit_review is None else explicit_review)
             seq = project["ticket_seq"] + 1
             conn.execute("UPDATE projects SET ticket_seq=? WHERE id=?", (seq, project["id"]))
             key = f"{project['key_prefix']}-{seq}"
@@ -819,13 +945,18 @@ class Store:
             )
             self._event(conn, project["id"], "ticket_created", actor, ticket_id=cur.lastrowid,
                         body=f"{values['type']}/{values['urgency']}: {title}")
+            if values["needs_review"]:
+                self._event(conn, project["id"], "review_requested", actor, ticket_id=cur.lastrowid,
+                            body="; ".join(reasons) if explicit_review is None else "requested on creation")
             if target is not None:
                 self._duplicate_linked(conn, target, key, actor)
                 src = {"id": cur.lastrowid, "key": key, "project_id": project["id"]}
                 self._sync_duplicate_link(conn, src, target, actor, ts)
             self._notify({"kind": "ticket_created", "project": slug, "actor": actor, "ts": ts,
                           "ticket": {"key": key, **{f: values[f] for f in NOTIFY_TICKET_FIELDS}}})
-        return _with_warnings(self.get_ticket(key))
+        ticket = _with_warnings(self.get_ticket(key))
+        ticket["review_reasons"] = reasons if ticket["needs_review"] else []
+        return ticket
 
     def get_ticket(self, key: str) -> dict:
         conn = self.read()
@@ -897,6 +1028,8 @@ class Store:
             raise Invalid(f"tags both added and removed: {', '.join(sorted(add_tags & remove_tags))}")
         if "confidence" in payload:
             updates["confidence"] = _confidence(payload)
+        if payload.get("needs_review") is not None:  # false = triage reviewed by a human (NEON-26)
+            updates["needs_review"] = int(_bool(payload, "needs_review"))
         expected = {v} if (v := _expected_version(payload)) is not None else None
         if if_match is not None:
             expected = if_match if expected is None else expected & if_match
@@ -936,8 +1069,11 @@ class Store:
                     if k == "closed_at":
                         continue
                     long = k in ("description", "ai_rationale", "resolution_note")
+                    old, new = (None, None) if long else (row[k], v)
+                    if k == "needs_review":
+                        old, new = str(bool(old)).lower(), str(bool(new)).lower()
                     self._event(conn, row["project_id"], "ticket_updated", actor, ticket_id=row["id"], field=k,
-                                old=None if long else row[k], new=None if long else v)
+                                old=old, new=new)
                 if target is not None:
                     self._duplicate_linked(conn, target, row["key"], actor)
                 if "duplicate_of" in changed:
@@ -1109,6 +1245,12 @@ class Store:
                     args.append(rel)
             if clauses:
                 where.append("(" + " OR ".join(clauses) + ")")
+        review = str(filters.get("needs_review") or "").strip().lower()
+        if review:
+            if review not in ("1", "true", "yes", "0", "false", "no"):
+                raise Invalid("'needs_review' must be true or false")
+            where.append("t.needs_review=?")
+            args.append(1 if review in ("1", "true", "yes") else 0)
         if filters.get("tag"):
             where.append("EXISTS (SELECT 1 FROM json_each(t.tags) WHERE json_each.value=?)")
             args.append(str(filters["tag"]).lower())
@@ -1381,7 +1523,7 @@ class Store:
         now = datetime.now(timezone.utc)
         rows = conn.execute(
             "SELECT t.id, t.key, t.title, t.urgency, t.status, t.target_release, t.assignee, t.updated_at,"
-            " r.status AS release_status, r.released_at"
+            " t.needs_review, t.confidence, r.status AS release_status, r.released_at"
             " FROM tickets t LEFT JOIN releases r ON r.project_id=t.project_id AND r.version=t.target_release"
             f" WHERE t.project_id=? AND t.status IN ({','.join('?' * len(ACTIVE_STATUSES))})",
             (pid, *ACTIVE_STATUSES)).fetchall()
@@ -1393,6 +1535,9 @@ class Store:
                 found.append(("urgent_not_started", f"{t['urgency']} still open, work not started"))
             if urgent and not t["assignee"]:
                 found.append(("urgent_unassigned", f"{t['urgency']} {t['status']} with no assignee"))
+            if t["needs_review"]:
+                conf = "" if t["confidence"] is None else f" (confidence {t['confidence']:g})"
+                found.append(("needs_review", f"triage awaiting human review{conf}"))
             if t["status"] == "blocked":
                 try:
                     since = datetime.fromisoformat(t["updated_at"].replace("Z", "+00:00"))

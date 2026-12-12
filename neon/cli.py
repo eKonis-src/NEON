@@ -125,6 +125,37 @@ def _fmt(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
     return parser
 
 
+def _settings_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--setting", action="append", metavar="KEY=VALUE",
+                        help="set a project setting (repeatable). VALUE is JSON if it parses, else a string;"
+                        " KEY may be a path like triage_policy.urgency; VALUE null resets to the default."
+                        " Keys: see README (Project settings) or `GET /api/v1/meta`")
+    parser.add_argument("--settings-json", metavar="JSON",
+                        help="settings patch as a JSON object, or '-' to read it from stdin (--setting wins)")
+
+
+def _settings_payload(args) -> dict | None:
+    out: dict = {}
+    if args.settings_json:
+        raw = sys.stdin.read() if args.settings_json == "-" else args.settings_json
+        try:
+            out = json.loads(raw)
+        except ValueError:
+            raise SystemExit("neon: --settings-json is not valid JSON") from None
+        if not isinstance(out, dict):
+            raise SystemExit("neon: --settings-json must be a JSON object")
+    for item in args.setting or []:
+        key, sep, raw = item.partition("=")
+        if not sep or not key.strip():
+            raise SystemExit(f"neon: --setting expects KEY=VALUE, got {item!r}")
+        try:
+            value = json.loads(raw)
+        except ValueError:
+            value = raw
+        out[key.strip()] = value
+    return out or None
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="neon", description="NEON ticket service client",
                                 formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
@@ -155,6 +186,7 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--brief-file")
     c.add_argument("--state")
     c.add_argument("--repo-url")
+    _settings_args(c)
     u = proj.add_parser("update")
     u.add_argument("slug", nargs="?")
     u.add_argument("--name")
@@ -164,6 +196,7 @@ def build_parser() -> argparse.ArgumentParser:
     u.add_argument("--state")
     u.add_argument("--state-file", help="read state from file ('-' for stdin)")
     u.add_argument("--repo-url")
+    _settings_args(u)
 
     # tickets
     t = sub.add_parser("ticket", help="manage tickets").add_subparsers(dest="action", required=True)
@@ -198,6 +231,11 @@ def build_parser() -> argparse.ArgumentParser:
         tp.add_argument("--duplicate-of")
         tp.add_argument("--fixed-in", help="what resolved it: commit SHA, PR URL, ...")
         tp.add_argument("--resolution", help="one-line user-facing resolution note")
+        tp.add_argument("--needs-review", dest="needs_review", action="store_const", const=True,
+                        help="queue the triage for human review (create: overrides the project's triage_policy)")
+        if name == "update":
+            tp.add_argument("--reviewed", dest="needs_review", action="store_const", const=False,
+                            help="a human reviewed the triage: clear needs_review")
         tp.add_argument("--json", dest="json_payload", metavar="FILE",
                         help="read the full payload as JSON from FILE or '-' (flags override)")
     t.add_parser("show").add_argument("key")
@@ -230,6 +268,8 @@ def build_parser() -> argparse.ArgumentParser:
     ls.add_argument("--component")
     ls.add_argument("--assignee")
     ls.add_argument("--tag")
+    ls.add_argument("--needs-review", action="store_true",
+                    help="only tickets whose triage awaits human review (the review queue)")
     ls.add_argument("-q", "--query", help="full-text search (stemmed, all words must match) or exact ticket key;"
                     " sorted by relevance unless --sort is given")
     ls.add_argument("--since", help="updated since: 24h, 7d, ISO date")
@@ -343,6 +383,9 @@ def run(argv=None) -> object:
                                "state": "state", "repo_url": "repo_url"})
         if args.brief_file:
             body["brief"] = _read_text(None, args.brief_file)
+        settings = _settings_payload(args)
+        if settings:
+            body["settings"] = settings
         if action == "create":
             body["slug"] = args.slug
             if args.key_prefix:
@@ -353,7 +396,8 @@ def run(argv=None) -> object:
         return c.request("PATCH", f"/api/v1/projects/{need_project(args.slug)}", body)
     if cmd == "ticket":
         if action in ("create", "update"):
-            body = _payload(args, {**TICKET_FIELDS, "comment": "comment", "expect_version": "expected_version"})
+            body = _payload(args, {**TICKET_FIELDS, "comment": "comment", "expect_version": "expected_version",
+                                   "needs_review": "needs_review"})
             if action == "create":
                 return c.request("POST", f"/api/v1/projects/{need_project()}/tickets", body)
             for arg, field in (("add_tag", "add_tags"), ("remove_tag", "remove_tags")):
@@ -384,6 +428,7 @@ def run(argv=None) -> object:
         tickets = c.request("GET", f"/api/v1/projects/{need_project()}/tickets", query={
             "status": args.status, "urgency": args.urgency, "type": args.type, "release": args.release,
             "component": args.component, "assignee": args.assignee, "tag": args.tag, "q": args.query,
+            "needs_review": "true" if args.needs_review else None,
             "updated_since": parse_since(args.since), "sort": args.sort, "limit": args.limit})
         if args.brief:
             return [{k: t[k] for k in ("key", "urgency", "type", "status", "target_release", "report_count",
