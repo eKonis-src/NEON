@@ -76,6 +76,9 @@ step ship-cancelled; neon release create 1.0.5 --status cancelled >/dev/null
                     neon release ship 1.0.5 --reopen | grep '"project_version": "1.0.5"' >/dev/null
 step patchnotes;    neon patchnotes --version 1.0.1 | grep -q 'Crash on save (SMK-1)$'
 step resolution;    neon patchnotes --version 1.0.1 --with-resolution | grep -q 'Crash on save (SMK-1) — Saving works again'
+step reopen-shipped; neon ticket update SMK-1 --status open 2>&1 >/dev/null | grep -q 'warning: SMK-1 shipped in 1.0.1'
+                    neon patchnotes --version 1.0.1 --with-resolution | grep -q 'Crash on save (SMK-1) — Saving works again'
+                    neon ticket update SMK-1 --status "done" --fixed-in abc123 --resolution "Saving works again" >/dev/null
 step attention;     neon ticket create --title "Unplanned" --type bug --urgency P2 >/dev/null
                     neon summary --stale-days 30 | grep -q '"no_release": 1'
 step attention-bad; [[ $(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $NEON_TOKEN" "$NEON_URL/api/v1/projects/smoke/summary?stale_days=0") == 400 ]]
