@@ -57,19 +57,32 @@ def should_send(event: dict, min_urgency: str) -> bool:
     return False
 
 
+def escape_mrkdwn(value) -> str:
+    """Escape Slack's three control characters so user text renders literally.
+
+    Slack parses `<...>` as links and mentions (`<!channel>`, `<https://x|label>`, `<@U123>`), and
+    `&` starts an entity; its docs require `&amp;`, `&lt;`, `&gt;` for user-provided text. Other
+    receivers get the unescaped values in the structured `neon` object.
+    """
+    return str(value).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
 def format_text(event: dict) -> str:
-    kind, project = event.get("kind"), event.get("project")
+    """Slack-compatible one-liner. Every interpolated value is escaped: titles come from feedback."""
+    e = escape_mrkdwn
+    kind, project = event.get("kind"), e(event.get("project"))
     if kind == "release_shipped":
         rel = event.get("release") or {}
-        title = f" — {rel['title']}" if rel.get("title") else ""
-        return f":rocket: {project} {rel.get('version')} shipped{title}"
+        title = f" — {e(rel['title'])}" if rel.get("title") else ""
+        return f":rocket: {project} {e(rel.get('version'))} shipped{title}"
     t = event.get("ticket") or {}
-    target = f" — target {t['target_release']}" if t.get("target_release") else ""
+    target = f" — target {e(t['target_release'])}" if t.get("target_release") else ""
     emoji = URGENCY_EMOJI.get(t.get("urgency"), "")
+    key, title, ttype, urgency = e(t.get("key")), e(t.get("title")), e(t.get("type")), e(t.get("urgency"))
     if kind == "ticket_urgency_changed":
-        return (f"{emoji} {t.get('key')} raised {event.get('previous_urgency')} → {t.get('urgency')}:"
-                f" {t.get('title')} ({t.get('type')}, project {project}){target}")
-    return f"{emoji} {t.get('urgency')} {t.get('type')} {t.get('key')}: {t.get('title')} (project {project}){target}"
+        return (f"{emoji} {key} raised {e(event.get('previous_urgency'))} → {urgency}:"
+                f" {title} ({ttype}, project {project}){target}")
+    return f"{emoji} {urgency} {ttype} {key}: {title} (project {project}){target}"
 
 
 def build_payload(event: dict) -> dict:
