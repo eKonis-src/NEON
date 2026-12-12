@@ -55,7 +55,12 @@ uppercase characters, used in ticket keys (`ACME-42`). It cannot be changed late
 
 Statuses: `open → in_progress → in_review → done`, plus `blocked`, `wontfix`, `duplicate`.
 `closed_at` is set automatically when a ticket enters done/wontfix/duplicate and cleared if it
-is reopened.
+is reopened. Reopening (closed → open/in_progress/blocked/in_review) also clears `fixed_in` and
+`resolution_note` unless the same command sets them (old values stay in the history), so record
+the new fix when closing it again. Reopening a `done` ticket that **shipped** in a release returns
+a warning naming the version ("APP-12 shipped in 1.4.0 ..."): that release's patch notes keep
+listing it as shipped. For a regression, prefer a new ticket linked `--link regression_of
+APP-12` (ask the user); if you do reopen, set `--release` to an open release.
 
 ```bash
 neon ticket update ACME-12 --status in_progress --assignee alice

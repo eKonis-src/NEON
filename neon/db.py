@@ -166,6 +166,27 @@ MIGRATIONS: dict[int, str | list[str]] = {
             UPDATE tickets SET version = old.version + 1 WHERE id = new.id;
         END""",
     ],
+    # NEON-72: the done tickets a release contained when it shipped (with the resolution they shipped
+    # with), so its patch notes stay stable when a ticket is reopened or retargeted afterwards.
+    # Backfilled for releases already shipped from what they contain now.
+    15: """
+    CREATE TABLE release_tickets (
+        release_id      INTEGER NOT NULL REFERENCES releases(id) ON DELETE CASCADE,
+        ticket_id       INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+        fixed_in        TEXT,
+        resolution_note TEXT,
+        closed_at       TEXT,
+        shipped_at      TEXT NOT NULL,
+        PRIMARY KEY (release_id, ticket_id)
+    );
+    CREATE INDEX ix_release_tickets_ticket ON release_tickets(ticket_id);
+
+    INSERT OR IGNORE INTO release_tickets(release_id, ticket_id, fixed_in, resolution_note, closed_at, shipped_at)
+    SELECT r.id, t.id, t.fixed_in, t.resolution_note, t.closed_at, COALESCE(r.released_at, r.updated_at)
+      FROM releases r
+      JOIN tickets t ON t.project_id = r.project_id AND t.target_release = r.version AND t.status = 'done'
+     WHERE r.status = 'released';
+    """,
 }
 
 SCHEMA_VERSION = max(MIGRATIONS)
