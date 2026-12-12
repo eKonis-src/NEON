@@ -237,6 +237,10 @@ empty) of non-blocking hints: a `done` ticket without `target_release` (or with 
 any versioned patch notes, and a `done` ticket should record `fixed_in`. Tickets carry optional
 `fixed_in` (commit SHA, PR URL…, max 500 chars) and `resolution_note` (user-facing, max 5000 chars).
 
+Every write that returns the object (ticket create/update/claim/comment/link/report, project
+create/update, release create/update/ship) reads it back inside its own write transaction: the response
+(and its `ETag`) is the state as of that request's commit, never a later write by another client.
+
 Nothing is ever deleted through the API. Tickets are closed as `done`, `wontfix` or `duplicate`.
 
 ### Polling for changes
