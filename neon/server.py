@@ -80,6 +80,9 @@ class Handler(BaseHTTPRequestHandler):
     server_version = f"neon/{__version__}"
     sys_version = ""
     protocol_version = "HTTP/1.1"
+    # Headers and body go out as two writes: with Nagle + delayed ACK every keep-alive response
+    # stalled ~40 ms (NEON-46). TCP_NODELAY sends both at once.
+    disable_nagle_algorithm = True
     store: Store
     cfg: Config
     webhooks: WebhookDispatcher | None = None
