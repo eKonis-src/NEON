@@ -58,7 +58,10 @@ neon -p <slug> ticket similar --text "<the restated issue>" --status all
 ```
 
 Each candidate has a `score` (0..1, relative to the best hit, so the top one is always 1.0) and the
-`matched_terms` that hit. A score alone does not make a duplicate: open the plausible candidates
+`matched_terms` that hit. Matches also come from the ticket's comments and from the text of every
+report recorded on it (and on duplicates merged into it), weighted lower than its own title and
+description, so a candidate may match on a past reporter's wording: check `reports` in
+`ticket show`. A score alone does not make a duplicate: open the plausible candidates
 (`neon ticket show KEY`) and compare the actual symptom, component and conditions. Candidates that only
 share generic words ("error", "page", "slow") are not duplicates.
 
