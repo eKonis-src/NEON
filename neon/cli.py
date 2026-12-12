@@ -53,6 +53,14 @@ def parse_since(value: str | None) -> str | None:
     return dt.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
+class HTTPFailure(SystemExit):
+    """An HTTP error answer from the server; `status` lets callers react to e.g. 409."""
+
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+
+
 class Client:
     def __init__(self, url: str, token: str | None, actor: str):
         self.url, self.token, self.actor = url.rstrip("/"), token, actor
@@ -78,7 +86,7 @@ class Client:
                 msg = json.loads(raw).get("error", raw)
             except ValueError:
                 msg = raw
-            raise SystemExit(f"neon: HTTP {e.code}: {msg}") from None
+            raise HTTPFailure(e.code, f"neon: HTTP {e.code}: {msg}") from None
         except urllib.error.URLError as e:
             raise SystemExit(f"neon: cannot reach {self.url} ({e.reason}). Is the service running?") from None
         return json.loads(raw) if "json" in ctype else raw
@@ -179,6 +187,9 @@ def build_parser() -> argparse.ArgumentParser:
                             help="add tag(s) without resending the list (repeatable, or comma separated)")
             tp.add_argument("--remove-tag", action="append", metavar="TAG",
                             help="remove tag(s) without resending the list (repeatable, or comma separated)")
+            tp.add_argument("--append-rationale", metavar="TEXT",
+                            help="add a dated paragraph to ai_rationale, keeping the existing reasoning"
+                            " (e.g. why urgency was raised); retried if the ticket changes meanwhile")
         tp.add_argument("--title")
         tp.add_argument("--description")
         tp.add_argument("--feedback", help="the original, verbatim feedback")
@@ -299,6 +310,31 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _append_rationale(c: Client, key: str, body: dict, text: str, attempts: int = 5) -> dict:
+    """PATCH `body` with `text` appended to the ticket's ai_rationale as a dated paragraph (NEON-69).
+
+    Read-modify-write guarded by expected_version: if another write lands in between (409), re-read
+    and retry, unless the caller pinned --expect-version (then the 409 is theirs to handle)."""
+    if "ai_rationale" in body:
+        raise SystemExit("neon: use either --rationale (replace) or --append-rationale (add), not both")
+    text = text.strip()
+    if not text:
+        raise SystemExit("neon: --append-rationale needs some text")
+    pinned = body.get("expected_version")
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    for attempt in range(attempts):
+        current = c.request("GET", f"/api/v1/tickets/{_q(key)}")
+        previous = (current.get("ai_rationale") or "").rstrip()
+        update = {**body, "ai_rationale": (previous + "\n\n" if previous else "") + f"[{stamp}] {text}",
+                  "expected_version": pinned if pinned is not None else current["version"]}
+        try:
+            return c.request("PATCH", f"/api/v1/tickets/{_q(key)}", update)
+        except HTTPFailure as e:
+            if e.status != 409 or pinned is not None or attempt == attempts - 1:
+                raise
+    raise AssertionError("unreachable")
+
+
 def run(argv=None) -> object:
     args = build_parser().parse_args(argv)
     cfg = load_config()
@@ -359,6 +395,8 @@ def run(argv=None) -> object:
             for arg, field in (("add_tag", "add_tags"), ("remove_tag", "remove_tags")):
                 if getattr(args, arg):
                     body[field] = [t.strip() for v in getattr(args, arg) for t in v.split(",") if t.strip()]
+            if args.append_rationale:
+                return _append_rationale(c, args.key, body, args.append_rationale)
             return c.request("PATCH", f"/api/v1/tickets/{_q(args.key)}", body)
         if action == "show":
             return c.request("GET", f"/api/v1/tickets/{_q(args.key)}")

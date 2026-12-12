@@ -171,6 +171,8 @@ neon ticket update APP-12 --status done --fixed-in a1b2c3 --resolution "Saving l
 neon ticket claim APP-12 [--assignee bob] [--comment ...]   # atomically take an open, unassigned ticket:
                                                 # in_progress + assignee; 409 if someone else holds it or it isn't open
 neon ticket update APP-12 --add-tag ux,login --remove-tag triage   # edit tags without resending the list
+neon ticket update APP-12 --urgency P1 --append-rationale "Raised to P1: 4 reports"   # adds a dated paragraph
+                                                # to ai_rationale, keeping the original reasoning (re-read + retry on 409)
 neon ticket update APP-12 --status in_review --expect-version 7    # alias --if-unchanged: 409 and no change unless
                                                 # the ticket is still at that version (`version` in `ticket show`)
 neon ticket link APP-12 APP-15 --kind blocks    # kinds: relates, blocks, regression_of, duplicate_of
@@ -236,6 +238,11 @@ Ticket writes (create, update, comment) return the ticket plus a `warnings` list
 empty) of non-blocking hints: a `done` ticket without `target_release` (or with `backlog`) won't appear in
 any versioned patch notes, and a `done` ticket should record `fixed_in`. Tickets carry optional
 `fixed_in` (commit SHA, PR URL…, max 500 chars) and `resolution_note` (user-facing, max 5000 chars).
+
+History keeps every value a write replaced: change events carry the full `old_value` and `new_value`,
+free-text fields included (ticket `description`, `ai_rationale`, `resolution_note`; project `brief` and
+`state`, which also repeat the new text in `body`; release `notes`). Events written before 0.3.0 have
+these two values empty for free-text fields.
 
 Nothing is ever deleted through the API. Tickets are closed as `done`, `wontfix` or `duplicate`.
 

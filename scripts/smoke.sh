@@ -91,4 +91,7 @@ step probe;         python3 -m neon.health --url "$NEON_URL" >/dev/null
 step metrics-auth;  [[ $(curl -s -o /dev/null -w '%{http_code}' "$NEON_URL/metrics") == 401 ]]
 step metrics;       curl -fsS -H "Authorization: Bearer $NEON_METRICS_TOKEN" "$NEON_URL/metrics" | grep -q 'neon_tickets{project="smoke"'
 step webhook-metrics; curl -fsS -H "Authorization: Bearer $NEON_METRICS_TOKEN" "$NEON_URL/metrics" | grep -q 'neon_webhooks_total{result="delivered"} 3'   # P1 create, ship, reship
+step append-rationale; neon ticket update SMK-4 --rationale "original reasoning" >/dev/null
+                    neon ticket update SMK-4 --urgency P3 --append-rationale "lowered" | grep -q 'original reasoning\\n\\n\[.*\] lowered'
+step long-history;  neon ticket history SMK-4 | grep -q '"old_value": "original reasoning"'
 echo "smoke OK"

@@ -61,9 +61,9 @@ class TestResolutionFields(StoreCase):
         events = {e["field"]: e for e in self.store.events(key=t["key"]) if e["kind"] == "ticket_updated"}
         self.assertEqual((events["fixed_in"]["old_value"], events["fixed_in"]["new_value"]),
                          ("https://example.test/pr/1", "deadbeef"))
-        # long field: recorded, values elided like description
-        self.assertIsNone(events["resolution_note"]["old_value"])
-        self.assertIsNone(events["resolution_note"]["new_value"])
+        # long field: old and new text kept (NEON-69)
+        self.assertEqual((events["resolution_note"]["old_value"], events["resolution_note"]["new_value"]),
+                         ("Saving no longer crashes.", "Fixed for real."))
         self.assertEqual(self.store.get_ticket(t["key"])["resolution_note"], "Fixed for real.")
 
     def test_length_limits(self):

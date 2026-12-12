@@ -83,8 +83,12 @@ independent reports (say 3+), a paying customer, or reports from different sourc
 impact than the first report suggested. Raise urgency (and the release, via `suggest-release`) if so:
 
 ```bash
-neon ticket update KEY-12 --urgency P1 --rationale "report_count 4: independent reports incl. paying customer"
+neon ticket update KEY-12 --urgency P1 --append-rationale "Raised to P1: report_count 4, independent reports incl. paying customer"
 ```
+
+Use `--append-rationale`, not `--rationale`: it adds a dated paragraph and keeps the original
+type/urgency/release reasoning in the ticket (`--rationale` replaces it; the old text then survives
+only in `neon ticket history`). Say what changed and why ("Raised to P1: ...").
 
 Use a plain `neon ticket comment` only for extra context that is not a new report (e.g. a repro detail
 from the same reporter).

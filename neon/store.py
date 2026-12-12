@@ -92,6 +92,9 @@ def _sig(x: float) -> float:
 
 
 NOTIFY_TICKET_FIELDS = ("title", "type", "urgency", "status", "target_release")
+# Change events keep the full previous and new value in old_value/new_value, free-text fields
+# (description, ai_rationale, resolution_note, brief, state, release notes) included (NEON-69).
+LONG_PROJECT_FIELDS = ("brief", "state")  # project_updated also repeats the new text in `body`
 
 PATCHNOTE_SECTIONS = [
     ("security", "Security"),
@@ -555,10 +558,9 @@ class Store:
                 conn.execute(f"UPDATE projects SET {sets}, updated_at=? WHERE id=?",
                              (*changed.values(), self._now(), row["id"]))
                 for k, v in changed.items():
-                    long = k in ("brief", "state")
-                    self._event(conn, row["id"], "project_updated", actor, field=k,
-                                old=None if long else row[k], new=None if long else v,
-                                body=v if long else None)
+                    # NEON-69: long fields keep old and new text; body = the new text, as before
+                    self._event(conn, row["id"], "project_updated", actor, field=k, old=row[k], new=v,
+                                body=v if k in LONG_PROJECT_FIELDS else None)
         return self.get_project(slug)
 
     # ------------------------------------------------------------------ releases
@@ -655,7 +657,7 @@ class Store:
                                 old=rel["status"], new=v, body=f"was released at {rel['released_at']}")
                 elif rel[k] != v and k != "released_at":
                     self._event(conn, project["id"], "release_updated", actor, field=f"{version}.{k}",
-                                old=rel[k] if k != "notes" else None, new=v if k != "notes" else None)
+                                old=rel[k], new=v)  # NEON-69: notes keep old and new text too
             release = _row(self._get_release(conn, project["id"], version))
             if reopening:
                 release["warnings"] = []
@@ -935,9 +937,9 @@ class Store:
                 for k, v in changed.items():
                     if k == "closed_at":
                         continue
-                    long = k in ("description", "ai_rationale", "resolution_note")
+                    # NEON-69: long fields too keep the full old and new text, nothing is lost
                     self._event(conn, row["project_id"], "ticket_updated", actor, ticket_id=row["id"], field=k,
-                                old=None if long else row[k], new=None if long else v)
+                                old=row[k], new=v)
                 if target is not None:
                     self._duplicate_linked(conn, target, row["key"], actor)
                 if "duplicate_of" in changed:
