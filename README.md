@@ -38,8 +38,8 @@ The installer is idempotent (run it again to upgrade). It:
 | systemd units | `neon.service`, `neon-backup.timer`, `neon-health.timer` |
 
 The API listens on `127.0.0.1:6366` by default. To reach it from other machines, put it behind
-a reverse proxy with TLS (or an SSH tunnel / Tailscale) instead of binding it publicly; every
-`/api/v1` call needs the bearer token.
+a reverse proxy with TLS, or use Tailscale or an SSH tunnel, instead of binding it publicly: see
+[Remote access](#remote-access). Every `/api/v1` call needs the bearer token.
 
 Then register your project (or ask Claude to do it with the `neon-project` skill):
 
@@ -105,6 +105,44 @@ Token creation, rotation and revocation are written to the server log (`journalc
 with the acting identity. They are not project events. Keep the admin token for administration
 and give day-to-day users and agents per-actor tokens.
 
+## Remote access
+
+NEON listens on `127.0.0.1:6366` and stays there. Other machines reach it through something that
+adds TLS in front. Pick one of the two supported setups.
+
+**A. Public internet with Caddy (automatic HTTPS).** On the server:
+
+1. Point a DNS record (e.g. `neon.example.com`) at the server and open ports 80 and 443.
+2. `sudo ./scripts/install.sh --public-url https://neon.example.com`: records `NEON_PUBLIC_URL` in
+   `/etc/neon/neon.env`, writes a ready `/etc/neon/Caddyfile` (from
+   [`deploy/caddy/Caddyfile`](deploy/caddy/Caddyfile)) and prints these steps.
+3. Install Caddy ([caddyserver.com/docs/install](https://caddyserver.com/docs/install), e.g. `sudo apt install caddy`).
+4. `sudo install -m 0644 /etc/neon/Caddyfile /etc/caddy/Caddyfile && sudo systemctl reload caddy`
+   (Caddy gets a Let's Encrypt certificate and redirects `http://` to `https://`; `/metrics` is not proxied).
+5. Give each person a token (`neon token create alice`, see [Tokens](#tokens-and-who-shows-up-in-the-audit-log))
+   and check from another machine:
+   `curl -H "Authorization: Bearer $TOKEN" https://neon.example.com/api/v1/projects` (without the header: 401).
+
+**B. Private network: Tailscale or an SSH tunnel (low ops, nothing public).**
+
+1. Tailscale: on the server `sudo tailscale serve --bg 6366`. Tailscale serves NEON at
+   `https://<machine>.<tailnet>.ts.net` with a real certificate, reachable only inside your tailnet.
+2. Record that address: `sudo ./scripts/install.sh --public-url https://<machine>.<tailnet>.ts.net`.
+3. No Tailscale? Each user opens a tunnel, `ssh -N -L 6366:127.0.0.1:6366 user@server`, and keeps
+   `url` at `http://127.0.0.1:6366` (the token goes through SSH, never over the network in clear).
+
+Rules the server and CLI enforce, so the token never goes over plain HTTP:
+
+- `NEON_PUBLIC_URL` must be `https://` (or a loopback URL for tunnels); it must be `scheme://host[:port]`
+  with no path. It is what `neon ui` (run on the server), the installer, `/version`, `/readyz` and the
+  health probe show. The health probe also checks `<public url>/healthz`: if the proxy is down the result
+  is `degraded`, NEON is not restarted.
+- A non-loopback `NEON_HOST` (e.g. `0.0.0.0`) is refused over plain HTTP. Only
+  `NEON_ALLOW_INSECURE_HTTP=1` forces it (or an `http://` public URL), for networks that are already
+  encrypted; the CLI warns whenever it talks `http://` to a non-loopback host.
+- If a Host allow-list (`NEON_ALLOWED_HOSTS`) is configured, the host of `NEON_PUBLIC_URL` is the one
+  clients send through the proxy, so it must be accepted.
+
 ## Using it from Claude
 
 The skills are picked up automatically by any Claude Code session on the server:
@@ -140,6 +178,7 @@ reports, links and history; releases with patch notes; the pull requests that cl
 
 ```bash
 neon ui            # prints http://127.0.0.1:6366/#/<project>/dashboard?token=... ; --open opens it
+                   # on the server it uses NEON_PUBLIC_URL (https://neon.example.com/#/...) when set
 ```
 
 The token in that link is kept by the browser (localStorage) and removed from the address bar;
@@ -209,7 +248,8 @@ per-actor token (unknown or revoked → 401). The audit-log actor is derived fro
 | method & path | |
 |---|---|
 | `GET /healthz` | liveness (process up), no auth |
-| `GET /readyz` | readiness: DB reachable and writable, schema current, disk space, backup age. `ok` / `degraded` → 200, `fail` → 503 |
+| `GET /version` | `{name, version}` plus `public_url` when `NEON_PUBLIC_URL` is set, no auth |
+| `GET /readyz` | readiness: DB reachable and writable, schema current, disk space, backup age. `ok` / `degraded` → 200, `fail` → 503. Includes `public_url` when set |
 | `GET /metrics` | Prometheus text: ticket gauges, DB size, backup age, uptime, webhook counters (when enabled). Open unless `NEON_METRICS_TOKEN` is set; then it needs `Authorization: Bearer` with that token (or the main token) |
 | `GET /`, `GET /ui/*` | web UI static files (no auth: they hold no data; the page calls `/api/v1` with the user's token). Served with a strict CSP. `NEON_WEB_DIR` overrides the folder, `off` disables |
 | `GET /api/v1/meta` | enumerations for clients (types, urgencies, statuses, active/closed statuses, release statuses, link kinds, sort keys, attention kinds), server version, and the caller's `identity` |
@@ -257,7 +297,8 @@ anything:
 ## Operations
 
 **Health.** `neon-health.timer` runs `python3 -m neon.health` every 2 minutes. Exit codes:
-0 ok, 1 degraded (stale backup, logged, no action), 2 failing (`neon.service` is restarted).
+0 ok, 1 degraded (stale backup, or `NEON_PUBLIC_URL/healthz` unreachable through the proxy; logged,
+no action), 2 failing (`neon.service` is restarted).
 `neon.service` also has `Restart=always`, and its systemd watchdog is pinged only while the DB
 check passes, so a hung process is killed and restarted within 30s.
 
@@ -358,7 +399,7 @@ existing one. Migrations run automatically at startup.
 neon/web/    web UI: index.html · css/ · js/ (api, router, pages/, components/) · AGENTS.md (how to change it)
 neon/        server.py (HTTP) · store.py (logic) · db.py (schema) · cli.py · backup.py · health.py · config.py · webhooks.py
 skills/      neon-feedback · neon-status · neon-release · neon-project   (Claude skills)
-deploy/      systemd units + neon.env.example
+deploy/      systemd units · neon.env.example · caddy/Caddyfile (TLS reverse proxy)
 scripts/     install.sh · smoke.sh
 tests/       test_neon.py
 ```

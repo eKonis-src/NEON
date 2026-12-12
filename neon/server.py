@@ -30,7 +30,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from . import __version__, health
 from . import store as store_mod
 from .backup import last_backup
-from .config import Config
+from .config import Config, is_loopback_host
 from .store import TOKEN_PREFIX, NeonError, StaleVersion, Store
 from .webhooks import WebhookDispatcher
 
@@ -234,7 +234,10 @@ class Handler(BaseHTTPRequestHandler):
 
     @route("GET", "/version")
     def version(self):
-        self._send(200, {"name": "neon", "version": __version__})
+        body = {"name": "neon", "version": __version__}
+        if self.cfg.public_url:
+            body["public_url"] = self.cfg.public_url
+        self._send(200, body)
 
     @route("GET", "/metrics")
     def metrics(self):
@@ -541,9 +544,12 @@ def main() -> int:
     except ValueError as e:
         log.error("invalid configuration: %s", e)
         return 2
-    if not cfg.token and cfg.host not in ("127.0.0.1", "localhost", "::1"):
-        log.error("refusing to listen on %s without NEON_TOKEN set", cfg.host)
+    refusal = cfg.bind_error()
+    if refusal:
+        log.error("%s", refusal)
         return 2
+    if not is_loopback_host(cfg.host):
+        log.warning("NEON_ALLOW_INSECURE_HTTP is set: serving plain HTTP on %s", cfg.host or "0.0.0.0")
     if not cfg.token:
         log.warning("NEON_TOKEN is not set: API is unauthenticated (localhost only)")
     store = Store(cfg.db_path)
@@ -560,6 +566,8 @@ def main() -> int:
     signal.signal(signal.SIGINT, shutdown)
     threading.Thread(target=_watchdog, args=(store, cfg, stop), daemon=True, name="watchdog").start()
     log.info("neon %s listening on http://%s:%d db=%s", __version__, cfg.host, httpd.server_address[1], cfg.db_path)
+    if cfg.public_url:
+        log.info("public URL %s (web UI %s/)", cfg.public_url, cfg.public_url)
     if httpd.webhooks:
         log.info("webhooks enabled: %d URL(s), min urgency %s", len(cfg.webhook_urls), cfg.webhook_min_urgency)
     sd_notify("READY=1")
