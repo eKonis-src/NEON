@@ -30,7 +30,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from . import __version__, health
 from . import store as store_mod
 from .backup import last_backup
-from .config import Config
+from .config import Config, host_name
 from .store import TOKEN_PREFIX, NeonError, StaleVersion, Store
 from .webhooks import WebhookDispatcher
 
@@ -66,6 +66,17 @@ class Forbidden(NeonError):
 
 class PreconditionFailed(NeonError):
     status = 412
+
+
+class UnsupportedMediaType(NeonError):
+    status = 415
+
+
+class MisdirectedRequest(NeonError):
+    status = 421
+
+
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 
 
 ETAG_RE = re.compile(r'^(?:W/)?"?(\d+)"?$')
@@ -164,6 +175,31 @@ class Handler(BaseHTTPRequestHandler):
             self._identity = self.store.authenticate_token(supplied)
         return self._identity is not None
 
+    def _check_browser_safety(self, method: str):
+        """CSRF / DNS-rebinding guards (NEON-43).
+        Host allow-list (loopback names + NEON_ALLOWED_HOSTS, "*" = any) → 421: always without
+        NEON_TOKEN; with a token only once NEON_ALLOWED_HOSTS is set (opt-in, so deployments behind a
+        proxy that forwards a public Host keep working). Without NEON_TOKEN a browser page could also
+        write through "simple" cross-site requests, so there a foreign Origin → 403 and a write body
+        that isn't application/json → 415. With a token those can't happen: browsers never attach
+        the bearer token to cross-site requests."""
+        allowed = self.cfg.allowed_hosts
+        if "*" not in allowed and (allowed or not self.cfg.token):
+            raw = self.headers.get("Host")
+            name = host_name(raw) if raw is not None else None
+            if raw is not None and (name is None or (name not in LOOPBACK_HOSTS and name not in allowed)):
+                raise MisdirectedRequest(f"host {raw[:100]!r} is not allowed (add it to NEON_ALLOWED_HOSTS)")
+        if self.cfg.token:
+            return
+        origin = self.headers.get("Origin")
+        if origin is not None:
+            o = urlparse(origin.strip())
+            if o.scheme not in ("http", "https") or o.netloc.lower() != (self.headers.get("Host") or "").lower():
+                raise Forbidden(f"cross-origin request refused (Origin {origin[:100]!r})")
+        if method != "GET" and (self.headers.get("Content-Type") is not None or self._content_length() > 0):
+            if self.headers.get_content_type() != "application/json":
+                raise UnsupportedMediaType("request body must be sent as Content-Type: application/json")
+
     def _require_admin(self):
         if self.cfg.token and not self._is_admin:
             raise Forbidden("token management requires the admin token (NEON_TOKEN)")
@@ -199,6 +235,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if self._reject_framing():
                 return
+            self._check_browser_safety(method)
             for m, pattern, name in ROUTES:
                 match = pattern.match(path)
                 if match and m == method:
