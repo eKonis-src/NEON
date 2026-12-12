@@ -225,22 +225,25 @@ class Model:
         r = self.r
         project, v = r.choice(("app", "web")), r.choice(VERSIONS + ("1.30.0",))
         carry = r.choice((None, None, v, *VERSIONS))
-        create, force = r.random() < 0.2, r.random() < 0.15
+        create, force, reopen = r.random() < 0.2, r.random() < 0.15, r.random() < 0.5
         existed = self.release_status(project, v)
         carry_status = self.release_status(project, carry) if carry else None
         version_before = self.project_version(project)
-        payload = {"carry_over_to": carry, "create": create, "force": force}
+        payload = {"carry_over_to": carry, "create": create, "force": force, "reopen": reopen}
         self.log.append(f"ship {project} {v} {payload} (release was {existed})")
         try:
             out = self.s.ship_release(project, v, payload, "prop")
         except NeonError as e:
             if existed is None and not create:
                 assert isinstance(e, NotFound), "NEON-1: shipping an unknown release must be 404"
+            elif existed == "cancelled" and not reopen:
+                assert isinstance(e, Conflict), "NEON-70: shipping a cancelled release without reopen must be 409"
             elif existed != "released" and carry and (carry == v or carry_status in ("released", "cancelled")):
                 assert isinstance(e, Invalid), "NEON-41: carry to itself / a closed release must be 400"
             assert self.project_version(project) == version_before, "NEON-1/2: failed ship changed the version"
             raise
         assert existed is not None or create, "NEON-1: shipped a release that did not exist without create"
+        assert existed != "cancelled" or reopen, "NEON-70: shipped a cancelled release without reopen"
         if carry:
             assert carry != v, "NEON-41: shipped with carry_over_to == the shipped version"
             assert carry_status not in ("released", "cancelled"), f"NEON-41: carried onto a {carry_status} release"

@@ -107,6 +107,14 @@ keys, and nothing is changed. Show the user those tickets and ask what to do:
   `unfinished`). **Never use `--force` without the user's explicit OK.**
 - Or close / re-target them individually first, then ship with no flag.
 
+### Shipping a cancelled release
+
+`release ship` on a release whose status is `cancelled` fails with **409 Conflict**: someone
+decided not to ship it. Don't retry on your own. If the user confirms the cancellation is void,
+either move it back first (`release update 1.4.0 --status planned`, then ship as usual) or ship it
+in one step with `--reopen` (API: `"reopen": true`); `--force` and `--carry-over-to` don't
+bypass this check.
+
 ### Reopening a shipped release
 
 Moving a released release back to `planned` / `in_progress` / `cancelled` fails with
