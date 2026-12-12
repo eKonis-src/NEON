@@ -342,7 +342,10 @@ class Handler(BaseHTTPRequestHandler):
 
     @route("GET", f"/api/v1/projects/{SEG}/suggest-release")
     def project_suggest(self, slug):
-        self._send(200, self.store.suggest_release(slug, self.query.get("urgency"), self.query.get("type")))
+        q = self.query
+        self._send(200, self.store.suggest_release(
+            slug, q.get("urgency"), q.get("type"),
+            include_prereleases=q.get("include_prereleases") in ("1", "true", "yes")))
 
     @route("GET", f"/api/v1/projects/{SEG}/patchnotes")
     def project_patchnotes(self, slug):

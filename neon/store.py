@@ -25,6 +25,8 @@ URGENCIES = ("P0", "P1", "P2", "P3")
 STATUSES = ("open", "in_progress", "blocked", "in_review", "done", "wontfix", "duplicate")
 ACTIVE_STATUSES = ("open", "in_progress", "blocked", "in_review")
 CLOSED_STATUSES = ("done", "wontfix", "duplicate")
+# Types a P1 can ship in a patch release: fixes with no new surface area (NEON-75: the rest go to a minor).
+FIX_TYPES = ("bug", "security", "performance", "docs", "chore")
 RELEASE_STATUSES = ("planned", "in_progress", "released", "cancelled")
 LINK_KINDS = ("relates", "blocks", "regression_of", "duplicate_of")
 # how an incoming link reads from the target's side
@@ -172,6 +174,11 @@ def _parse_lenient(v: str) -> tuple[int, int, int]:
     if parsed is None:
         parse_semver(v)  # raises with the usual message
     return parsed[:3]
+
+
+def _is_prerelease(v) -> bool:
+    parsed = _parse_any(v)
+    return parsed is not None and parsed[3] is not None
 
 
 def _check_version_ref(v: str | None) -> None:
@@ -809,8 +816,11 @@ class Store:
                 "unfinished": [t["key"] for t in unfinished], "carried_over_to": carry if unfinished else None,
                 "carry_over_release_created": carry_created}
 
-    def suggest_release(self, slug: str, urgency: str, type_: str) -> dict:
-        """Deterministic semver-based release suggestion. Agents may override it with a rationale."""
+    def suggest_release(self, slug: str, urgency: str, type_: str, *, include_prereleases: bool = False) -> dict:
+        """Deterministic semver-based release suggestion. Agents may override it with a rationale.
+
+        Planned pre-releases (2.1.0-rc.1) are not suggested unless `include_prereleases` (NEON-75): a
+        triaged ticket belongs in a final release; the ones skipped are listed in `skipped_prereleases`."""
         _choice({"urgency": urgency}, "urgency", URGENCIES, required=True)
         _choice({"type": type_}, "type", TYPES, required=True)
         project = self.get_project(slug)
@@ -818,34 +828,50 @@ class Store:
         next_patch, next_minor = f"{major}.{minor}.{patch + 1}", f"{major}.{minor + 1}.0"
         if urgency == "P0":
             kind, version, why = "hotfix", next_patch, "P0 is critical: ship as an immediate hotfix release."
-        elif urgency == "P1" and type_ in ("bug", "security", "performance", "docs", "chore"):
-            kind, version, why = "patch", next_patch, "P1 fix with no new surface area: next patch release."
-        elif urgency in ("P1", "P2"):
-            kind, version, why = "minor", next_minor, (
-                "Adds or changes behaviour (semver minor)." if type_ in ("feature", "improvement")
-                else "P2: has a workaround, bundle with the next minor release.")
+        elif urgency == "P1" and type_ in FIX_TYPES:
+            kind, version, why = "patch", next_patch, f"P1 {type_} with no new surface area: next patch release."
+        elif urgency == "P1":
+            kind, version = "minor", next_minor
+            why = (f"P1 {type_}: adds or changes behaviour, so it goes in the next minor release (semver),"
+                   " not a patch; ship it early in that cycle." if type_ in ("feature", "improvement") else
+                   f"P1 {type_}: not a fix, so no patch release; plan it for the next minor release and"
+                   " re-triage if answering it turns up a bug.")
+        elif urgency == "P2":
+            kind, version = "minor", next_minor
+            why = (f"P2 {type_}: adds or changes behaviour (semver minor); bundle with the next minor release."
+                   if type_ in ("feature", "improvement") else
+                   f"P2 {type_}: has a workaround, bundle with the next minor release.")
         else:
-            kind, version, why = "backlog", BACKLOG, "P3: low urgency, keep in the backlog until planned."
+            kind, version, why = "backlog", BACKLOG, f"P3 {type_}: low urgency, keep in the backlog until planned."
         open_releases = self.list_releases(slug, status="planned,in_progress")
-        existing = next((r for r in open_releases if r["version"] == version), None)
+        prereleases = [r["version"] for r in open_releases if _is_prerelease(r["version"])]
+        candidates = [r for r in open_releases if include_prereleases or r["version"] not in prereleases]
+        existing = next((r for r in candidates if r["version"] == version), None)
         if existing is None and kind in ("minor", "patch"):
             # Prefer an already planned release of the same kind, if one is ahead of the current version.
-            for r in open_releases:
+            def same_kind(r: dict) -> bool:
                 parsed = _parse_any(r["version"])
                 if parsed is None:
-                    continue
+                    return False
                 rm, rn, rp = parsed[:3]
-                same_kind = (kind == "patch" and (rm, rn) == (major, minor) and rp > patch) or \
-                            (kind == "minor" and rm == major and rn > minor and rp == 0)
-                if same_kind:
-                    existing, version = r, r["version"]
-                    break
+                return (kind == "patch" and (rm, rn) == (major, minor) and rp > patch) or \
+                       (kind == "minor" and rm == major and rn > minor and rp == 0)
+
+            existing = next((r for r in candidates if same_kind(r)), None)
+            if existing is not None:
+                version = existing["version"]
+                why += f" {version} is already planned for that, so use it."
+            skipped = next((r["version"] for r in open_releases if same_kind(r)), None)
+            if skipped is not None and skipped != version and skipped in prereleases:
+                why += (f" Pre-release {skipped} was not considered (pre-releases are skipped;"
+                        " include_prereleases=true to allow them).")
         return {
             "project": slug, "current_version": project["version"], "urgency": urgency, "type": type_,
             "suggested_release": version, "kind": kind, "reasoning": why,
             "release_exists": existing is not None,
             "release_status": existing["status"] if existing else None,
             "planned_releases": [r["version"] for r in open_releases],
+            "skipped_prereleases": [] if include_prereleases else prereleases,
         }
 
     # ------------------------------------------------------------------ tickets
