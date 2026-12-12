@@ -196,6 +196,14 @@ JSON
 - `raw_feedback` is always the original text, unedited — it is the evidence.
 - `ai_rationale` explains type, urgency and release in one or two sentences each.
 - `confidence` (0–1): how sure you are of the classification. Below 0.6 → tell the user and ask.
+  Always send `confidence` and `ai_rationale`: they mark the ticket as AI-triaged, and NEON keeps a
+  snapshot of your type/urgency/component/release (`ai_triage`) so later human corrections are
+  measured (`neon -p <slug> triage stats`). Check those stats now and then: a field or confidence
+  bucket with low accuracy, or a frequent entry in `common_corrections` (e.g. urgency P2 → P1), means
+  you should lean the other way or lower your confidence.
+- When the user corrects your classification of a ticket you filed (type, urgency, component,
+  release), update it with `--correction` so it counts as a correction of your triage; when you
+  re-triage on your own (e.g. raising urgency after more reports), don't.
 - Strip secrets/passwords/tokens from anything you store; keep personal data to what's needed.
 
 ## 8. Report back
