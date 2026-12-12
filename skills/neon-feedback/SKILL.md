@@ -197,6 +197,11 @@ neon -p <slug> --actor claude ticket create --json - <<'JSON'
 JSON
 ```
 
+- The CLI already retries its own timeouts safely. If it still fails with a timeout or "cannot
+  reach", the ticket may have been filed anyway: run `neon ticket similar` before filing again. When
+  filing several tickets in a row, give each one its own `--idempotency-key <unique-string>` (before
+  `ticket`, e.g. `neon -p app --idempotency-key fb-2026-12-12-login ticket create ...`). Re-running
+  with the same key can never create a second ticket.
 - Title: concrete symptom or outcome, ≤ 80 chars, no "Bug:" prefix.
 - `raw_feedback` is always the original text, unedited — it is the evidence.
 - `ai_rationale` explains type, urgency and release in one or two sentences each.

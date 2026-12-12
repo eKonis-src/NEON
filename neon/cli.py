@@ -11,14 +11,17 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import http.client
 import ipaddress
 import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from datetime import datetime, timedelta, timezone
 
 from . import table
@@ -126,11 +129,25 @@ class HTTPFailure(SystemExit):
         self.status = status
 
 
-class Client:
-    def __init__(self, url: str, token: str | None, actor: str):
-        self.url, self.token, self.actor = url.rstrip("/"), token, actor
+# NEON-62: a create carrying an Idempotency-Key is safe to resend; on a timeout or dropped connection
+# the CLI retries it (same key) after these pauses. Requests without a key are never retried.
+RETRY_DELAYS = (0.5, 2.0)
+TIMEOUT = 30
+TRANSIENT = (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException)
 
-    def request(self, method: str, path: str, body: dict | None = None, query: dict | None = None):
+
+
+
+class Client:
+    def __init__(self, url: str, token: str | None, actor: str, idempotency_key: str | None = None):
+        self.url, self.token, self.actor = url.rstrip("/"), token, actor
+        self.idempotency_key = idempotency_key  # --idempotency-key: reuse one key across CLI runs
+
+    def request(self, method: str, path: str, body: dict | None = None, query: dict | None = None,
+                *, idempotent: bool = False):
+        """`idempotent=True` (creates): send an Idempotency-Key (--idempotency-key, else a fresh UUID)
+        and retry with the same key on a timeout or connection error, so a lost response never
+        turns into a second ticket."""
         q = {k: v for k, v in (query or {}).items() if v not in (None, "", False)}
         url = self.url + path + ("?" + urllib.parse.urlencode(q) if q else "")
         data = json.dumps(body).encode() if body is not None else None
@@ -141,8 +158,24 @@ class Client:
             req.add_header("Content-Type", "application/json")
         if self.token:
             req.add_header("Authorization", f"Bearer {self.token}")
+        delays: tuple[float, ...] = ()
+        if idempotent:
+            req.add_header("Idempotency-Key", self.idempotency_key or str(uuid.uuid4()))
+            delays = RETRY_DELAYS
+        for attempt in range(len(delays) + 1):
+            try:
+                return self._send(req)  # HTTP error answers become SystemExit there: never retried
+            except TRANSIENT as e:
+                if attempt == len(delays):
+                    reason = getattr(e, "reason", None) or e
+                    raise SystemExit(f"neon: cannot reach {self.url} ({reason}). Is the service running?") from None
+                print(f"neon: {type(e).__name__} talking to {self.url}, retrying with the same Idempotency-Key",
+                      file=sys.stderr)
+                time.sleep(delays[attempt])
+
+    def _send(self, req: urllib.request.Request):
         try:
-            with _OPENER.open(req, timeout=30) as r:
+            with _OPENER.open(req, timeout=TIMEOUT) as r:
                 raw = r.read().decode()
                 ctype = r.headers.get("Content-Type", "")
         except urllib.error.HTTPError as e:
@@ -152,8 +185,6 @@ class Client:
             except ValueError:
                 msg = raw
             raise HTTPFailure(e.code, f"neon: HTTP {e.code}: {msg}") from None
-        except urllib.error.URLError as e:
-            raise SystemExit(f"neon: cannot reach {self.url} ({e.reason}). Is the service running?") from None
         return json.loads(raw) if "json" in ctype else raw
 
 
@@ -267,6 +298,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--url")
     p.add_argument("--token")
     p.add_argument("--actor", help="who is acting (recorded in the audit log)")
+    p.add_argument("--idempotency-key", metavar="KEY",
+                   help="Idempotency-Key for a create (default: a fresh UUID per command, reused on its own"
+                   " retries); pass the same KEY when re-running a command whose outcome you didn't see")
     p.add_argument("-p", "--project", help="project slug (default: NEON_PROJECT or config default_project)")
     sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -560,7 +594,7 @@ def run(argv=None) -> object:
     token = args.token or os.environ.get("NEON_TOKEN") or cfg.get("token")
     actor = args.actor or os.environ.get("NEON_ACTOR") or cfg.get("actor") or f"cli:{getpass.getuser()}"
     project = args.project or os.environ.get("NEON_PROJECT") or cfg.get("default_project")
-    c = Client(url, token, actor)
+    c = Client(url, token, actor, args.idempotency_key)
     warning = insecure_url_warning(c.url)
     if warning:
         print(f"neon: warning: {warning}", file=sys.stderr)
@@ -614,7 +648,7 @@ def run(argv=None) -> object:
             body["slug"] = args.slug
             if args.key_prefix:
                 body["key_prefix"] = args.key_prefix
-            return c.request("POST", "/api/v1/projects", body)
+            return c.request("POST", "/api/v1/projects", body, idempotent=True)
         if getattr(args, "state_file", None):
             body["state"] = _read_text(None, args.state_file)
         return c.request("PATCH", f"/api/v1/projects/{need_project(args.slug)}", body)
@@ -623,7 +657,7 @@ def run(argv=None) -> object:
             body = _payload(args, {**TICKET_FIELDS, "comment": "comment", "expect_version": "expected_version",
                                    "triage_correction": "triage_correction", "needs_review": "needs_review"})
             if action == "create":
-                return c.request("POST", f"/api/v1/projects/{need_project()}/tickets", body)
+                return c.request("POST", f"/api/v1/projects/{need_project()}/tickets", body, idempotent=True)
             for arg, field in (("add_tag", "add_tags"), ("remove_tag", "remove_tags")):
                 if getattr(args, arg):
                     body[field] = [t.strip() for v in getattr(args, arg) for t in v.split(",") if t.strip()]
@@ -649,18 +683,19 @@ def run(argv=None) -> object:
         if action == "history":
             return c.request("GET", f"/api/v1/tickets/{_q(args.key)}/events")
         if action == "comment":
-            return c.request("POST", f"/api/v1/tickets/{_q(args.key)}/comments", {"body": args.body})
+            return c.request("POST", f"/api/v1/tickets/{_q(args.key)}/comments", {"body": args.body},
+                             idempotent=True)
         if action == "similar":
             return c.request("GET", f"/api/v1/projects/{need_project()}/tickets/similar", query={
                 "text": _read_text(None, "-") if args.text == "-" else args.text,
                 "status": args.status, "limit": args.limit})
         if action in ("link", "unlink"):
             path = f"/api/v1/tickets/{_q(args.key)}/links" + ("/remove" if action == "unlink" else "")
-            return c.request("POST", path, {"to": args.to, "kind": args.kind})
+            return c.request("POST", path, {"to": args.to, "kind": args.kind}, idempotent=action == "link")
         if action == "report":
             body = _payload(args, {"source": "source", "reporter": "reporter"})
             body["feedback"] = _read_text(None, args.feedback) if args.feedback == "-" else args.feedback
-            return c.request("POST", f"/api/v1/tickets/{_q(args.key)}/reports", body)
+            return c.request("POST", f"/api/v1/tickets/{_q(args.key)}/reports", body, idempotent=True)
         path = ("/api/v1/tickets" if args.all_projects or not project
                 else f"/api/v1/projects/{need_project()}/tickets")
         tickets = c.request("GET", path, query={
@@ -718,7 +753,7 @@ def run(argv=None) -> object:
             return c.request("GET", base, query={"status": args.status})
         body = _payload(args, {"title": "title", "notes": "notes", "target_date": "target_date", "status": "status"})
         if action == "create":
-            return c.request("POST", base, {**body, "version": args.version})
+            return c.request("POST", base, {**body, "version": args.version}, idempotent=True)
         if action == "update":
             if args.reopen:
                 body["reopen"] = True
