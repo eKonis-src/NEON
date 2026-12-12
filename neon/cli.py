@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import ipaddress
 import json
 import os
 import re
@@ -53,6 +54,69 @@ def parse_since(value: str | None) -> str | None:
     return dt.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
+DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def _is_loopback(host: str | None) -> bool:
+    host = (host or "").strip("[]").lower()
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _endpoint(url: str) -> tuple[str, str, int | None]:
+    p = urllib.parse.urlsplit(url)
+    scheme = p.scheme.lower()
+    return scheme, (p.hostname or "").lower(), p.port or DEFAULT_PORTS.get(scheme)
+
+
+def keeps_credentials(old_url: str, new_url: str) -> bool:
+    """NEON-45: may a redirect from old_url to new_url carry the Authorization header?
+    Only to the same host, never downgrading https -> http; the port may change only together with an
+    http -> https upgrade (e.g. :80 -> :443)."""
+    (s1, h1, p1), (s2, h2, p2) = _endpoint(old_url), _endpoint(new_url)
+    if h1 != h2 or s2 not in ("http", "https") or (s1 == "https" and s2 != "https"):
+        return False
+    return p1 == p2 if s1 == s2 else (s1, s2) == ("http", "https")
+
+
+class _CredentialSafeRedirect(urllib.request.HTTPRedirectHandler):
+    """urllib copies every header (Authorization included) onto the redirected request. Drop the token
+    when the redirect leaves the configured host or downgrades the scheme."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None and new.has_header("Authorization") and not keeps_credentials(req.full_url,
+                                                                                          new.full_url):
+            new.remove_header("Authorization")
+            print(f"neon: warning: redirected to {_origin(new.full_url)}; not sending the token there",
+                  file=sys.stderr)
+        return new
+
+
+_OPENER = urllib.request.build_opener(_CredentialSafeRedirect)
+
+
+def _origin(url: str) -> str:
+    p = urllib.parse.urlsplit(url)
+    return f"{p.scheme}://{p.netloc.rsplit('@', 1)[-1]}"
+
+
+def insecure_url_warning(url: str) -> str | None:
+    """NEON-45: a plain http:// URL to a non-loopback host sends the bearer token in clear text."""
+    p = urllib.parse.urlsplit(url)
+    if p.scheme.lower() != "http" or _is_loopback(p.hostname):
+        return None
+    if os.environ.get("NEON_ALLOW_HTTP", "").strip().lower() in ("1", "true", "yes"):
+        return None
+    return (f"{_origin(url)} is plain http:// to a non-loopback host: the token and all data travel"
+            " unencrypted. Use https:// (reverse proxy with TLS), an SSH tunnel or Tailscale"
+            " (NEON_ALLOW_HTTP=1 silences this warning)")
+
+
 class Client:
     def __init__(self, url: str, token: str | None, actor: str):
         self.url, self.token, self.actor = url.rstrip("/"), token, actor
@@ -69,7 +133,7 @@ class Client:
         if self.token:
             req.add_header("Authorization", f"Bearer {self.token}")
         try:
-            with urllib.request.urlopen(req, timeout=30) as r:
+            with _OPENER.open(req, timeout=30) as r:
                 raw = r.read().decode()
                 ctype = r.headers.get("Content-Type", "")
         except urllib.error.HTTPError as e:
@@ -307,6 +371,9 @@ def run(argv=None) -> object:
     actor = args.actor or os.environ.get("NEON_ACTOR") or cfg.get("actor") or f"cli:{getpass.getuser()}"
     project = args.project or os.environ.get("NEON_PROJECT") or cfg.get("default_project")
     c = Client(url, token, actor)
+    warning = insecure_url_warning(c.url)
+    if warning:
+        print(f"neon: warning: {warning}", file=sys.stderr)
 
     def need_project(explicit: str | None = None) -> str:
         slug = explicit or project
@@ -317,7 +384,7 @@ def run(argv=None) -> object:
     cmd, action = args.cmd, getattr(args, "action", None)
     if cmd == "health":
         try:
-            with urllib.request.urlopen(f"{c.url}/readyz", timeout=10) as r:
+            with _OPENER.open(f"{c.url}/readyz", timeout=10) as r:
                 return json.load(r)
         except urllib.error.HTTPError as e:
             return json.loads(e.read())

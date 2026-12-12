@@ -41,6 +41,11 @@ The API listens on `127.0.0.1:6366` by default. To reach it from other machines,
 a reverse proxy with TLS (or an SSH tunnel / Tailscale) instead of binding it publicly; every
 `/api/v1` call needs the bearer token.
 
+The CLI protects the token on the way: it never forwards `Authorization` when a redirect leaves the
+configured host or downgrades `https://` to `http://` (a same-host `http://` -> `https://` upgrade
+keeps it), and it warns on stderr when `url` is plain `http://` to a non-loopback host
+(`NEON_ALLOW_HTTP=1` silences the warning, e.g. on a trusted VPN).
+
 Then register your project (or ask Claude to do it with the `neon-project` skill):
 
 ```bash

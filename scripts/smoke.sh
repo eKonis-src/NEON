@@ -87,6 +87,7 @@ step token-revoke;  neon token revoke smoke-bot | grep -q '"active": false'
 step backup;        python3 -m neon.backup run | grep -q sha256
 step readiness;     neon health | grep -q '"status": "ok"'
 step verify-backup; BK=("$NEON_BACKUP_DIR"/neon-*.db.gz); python3 -m neon.backup verify "${BK[0]}" | grep -q '"ok": true'
+step http-warning;  NEON_URL=http://neon.invalid:6366 neon ui --no-token 2>&1 >/dev/null | grep -q 'plain http:// to a non-loopback host'
 step probe;         python3 -m neon.health --url "$NEON_URL" >/dev/null
 step metrics-auth;  [[ $(curl -s -o /dev/null -w '%{http_code}' "$NEON_URL/metrics") == 401 ]]
 step metrics;       curl -fsS -H "Authorization: Bearer $NEON_METRICS_TOKEN" "$NEON_URL/metrics" | grep -q 'neon_tickets{project="smoke"'
