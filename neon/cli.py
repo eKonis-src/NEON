@@ -232,6 +232,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("health", help="service readiness")
+    sub.add_parser("whoami", help="who the server sees you as (actor, token, admin?), server version and"
+                                  " the URL in use: checks that the client is set up")
     ui = sub.add_parser("ui", help="print (or open) the web UI URL, signed in with your token (uses the"
                                    " server's NEON_PUBLIC_URL when it has one)")
     ui.add_argument("--open", action="store_true", help="open it in the default browser")
@@ -428,6 +430,9 @@ def run(argv=None) -> object:
             return json.loads(e.read())
         except urllib.error.URLError as e:
             raise SystemExit(f"neon: cannot reach {c.url} ({e.reason})") from None
+    if cmd == "whoami":
+        me = c.request("GET", "/api/v1/me")
+        return {**me, "url": c.url, "default_project": project}
     if cmd == "ui":
         query = {} if args.no_token or not token else {"token": token}
         base = public_base(c)
