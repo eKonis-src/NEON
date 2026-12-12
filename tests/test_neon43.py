@@ -40,6 +40,7 @@ class TestConfig(unittest.TestCase):
 class ServerCase(unittest.TestCase):
     TOKEN: str | None = None
     ALLOWED: tuple[str, ...] = ()
+    PUBLIC: str | None = None
 
     @classmethod
     def setUpClass(cls):
@@ -47,7 +48,7 @@ class ServerCase(unittest.TestCase):
         cls.db = os.path.join(cls.tmp.name, "neon.db")
         cls.cfg = Config(host="127.0.0.1", port=0, db_path=cls.db, token=cls.TOKEN,
                          backup_dir=os.path.join(cls.tmp.name, "bk"), backup_max_age_hours=13, min_free_mb=1,
-                         max_body_bytes=65536, allowed_hosts=cls.ALLOWED)
+                         max_body_bytes=65536, allowed_hosts=cls.ALLOWED, public_url=cls.PUBLIC)
         cls.httpd = make_server(cls.cfg)
         cls.port = cls.httpd.server_address[1]
         cls.url = f"http://127.0.0.1:{cls.port}"
@@ -205,6 +206,19 @@ class TestTokenModeAllowedHosts(ServerCase):
         status, body = self.call("PATCH", "/api/v1/projects/app", {"state": "x"},
                                  {"Origin": "https://neon.example.com", "Host": "127.0.0.1:6366"})
         self.assertEqual(status, 200, body)
+
+
+class TestPublicUrlHost(ServerCase):
+    """NEON_PUBLIC_URL (NEON-84) turns the allow-list on with its host accepted, no NEON_ALLOWED_HOSTS needed."""
+    TOKEN = "t0ken"
+    PUBLIC = "https://neon.example.org"
+
+    def test_public_host_and_loopback_allowed(self):
+        for host in ("neon.example.org", "neon.example.org:443", f"127.0.0.1:{self.port}", "localhost"):
+            self.assertEqual(self.call("GET", "/api/v1/projects", headers={"Host": host})[0], 200, host)
+
+    def test_other_host_421(self):
+        self.assertEqual(self.call("GET", "/metrics", headers={"Host": "evil.example"})[0], 421)
 
 
 class TestWildcard(ServerCase):
