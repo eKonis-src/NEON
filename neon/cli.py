@@ -140,7 +140,8 @@ def build_parser() -> argparse.ArgumentParser:
     ui.add_argument("--no-token", action="store_true", help="leave the token out of the URL")
     sm = sub.add_parser("summary", help="project dashboard: brief, state, version, counts, urgent tickets,"
                                         " attention items")
-    sm.add_argument("--stale-days", type=int, help="days a blocked ticket may go without updates (default 7)")
+    sm.add_argument("--stale-days", type=int, help="days a blocked or in_progress ticket may go without"
+                    " updates before it is flagged (default 7)")
 
     # project
     proj = sub.add_parser("project", help="manage projects").add_subparsers(dest="action", required=True)
@@ -210,6 +211,12 @@ def build_parser() -> argparse.ArgumentParser:
     cl.add_argument("--assignee", help="who takes it (default: the token's name, else --actor)")
     cl.add_argument("--comment")
     cl.add_argument("--expect-version", "--if-unchanged", dest="expect_version", type=int, metavar="VERSION")
+    uc = t.add_parser("unclaim", help="release a claim: back to open, assignee cleared; only the holder"
+                                      " (else HTTP 409) unless --force")
+    uc.add_argument("key")
+    uc.add_argument("--comment", help="why (e.g. what is left to do)")
+    uc.add_argument("--force", action="store_true", help="release a claim held by someone else")
+    uc.add_argument("--expect-version", "--if-unchanged", dest="expect_version", type=int, metavar="VERSION")
     _fmt(t.add_parser("history")).add_argument("key")
     cm = t.add_parser("comment")
     cm.add_argument("key")
@@ -371,6 +378,11 @@ def run(argv=None) -> object:
             body = _payload(args, {"assignee": "assignee", "comment": "comment",
                                    "expect_version": "expected_version"})
             return c.request("POST", f"/api/v1/tickets/{_q(args.key)}/claim", body)
+        if action == "unclaim":
+            body = _payload(args, {"comment": "comment", "expect_version": "expected_version"})
+            if args.force:
+                body["force"] = True
+            return c.request("POST", f"/api/v1/tickets/{_q(args.key)}/unclaim", body)
         if action == "history":
             return c.request("GET", f"/api/v1/tickets/{_q(args.key)}/events")
         if action == "comment":
