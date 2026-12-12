@@ -561,14 +561,14 @@ class Handler(BaseHTTPRequestHandler):
 
     @route("PATCH", f"/api/v1/tickets/{SEG}")
     def ticket_update(self, key):
-        self._conditional(self.store.update_ticket, key, self._json_body(), self.actor)
+        self._conditional(self.store.update_ticket, key, self._json_body(), self.actor, caller=self.caller)
 
     @route("POST", f"/api/v1/tickets/{SEG}/claim")
     def ticket_claim(self, key):
         body = self._json_body()
         if not body.get("assignee"):  # default: the per-actor token's name, else X-Neon-Actor
             body["assignee"] = self.caller
-        self._conditional(self.store.claim_ticket, key, body, self.actor)
+        self._conditional(self.store.claim_ticket, key, body, self.actor, caller=self.caller)
 
     @route("POST", f"/api/v1/tickets/{SEG}/comments")
     def ticket_comment(self, key):
