@@ -220,6 +220,8 @@ details.block[open] > summary.block-title { margin-bottom: var(--s3); }
 .history time { display: inline-block; min-width: 7.5em; font-stretch: var(--narrow); }
 .ev-actor { color: var(--filament); font-weight: 600; }
 .ev-val { color: var(--filament); font-stretch: var(--narrow); }
+.ev-long > summary { cursor: pointer; color: var(--ash); }
+.ev-long[open] { margin-top: var(--s2); }
 
 .ticket-side { position: sticky; top: var(--s5); }
 .kvs { margin: 0; display: grid; gap: var(--s3); }

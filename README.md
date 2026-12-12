@@ -406,6 +406,8 @@ neon ticket update APP-12 --add-tag ux,login --remove-tag triage   # edit tags w
 neon ticket list --needs-review                 # triage review queue (see Project settings)
 neon ticket update APP-12 --reviewed            # a human checked the triage: clear needs_review
 neon project update --setting triage_policy.urgency=0.8   # project settings: --setting KEY=VALUE / --settings-json
+neon ticket update APP-12 --urgency P1 --append-rationale "Raised to P1: 4 reports"   # adds a dated paragraph
+                                                # to ai_rationale, keeping the original reasoning (re-read + retry on 409)
 neon ticket update APP-12 --status in_review --expect-version 7    # alias --if-unchanged: 409 and no change unless
                                                 # the ticket is still at that version (`version` in `ticket show`)
 neon ticket link APP-12 APP-15 --kind blocks    # kinds: relates, blocks, regression_of, duplicate_of
@@ -516,6 +518,11 @@ ticket linked `regression_of` instead).
 Every write that returns the object (ticket create/update/claim/comment/link/report, project
 create/update, release create/update/ship) reads it back inside its own write transaction: the response
 (and its `ETag`) is the state as of that request's commit, never a later write by another client.
+
+History keeps every value a write replaced: change events carry the full `old_value` and `new_value`,
+free-text fields included (ticket `description`, `ai_rationale`, `resolution_note`; project `brief` and
+`state`, which also repeat the new text in `body`; release `notes`). Events written before 0.3.0 have
+these two values empty for free-text fields.
 
 Nothing is ever deleted through the API. Tickets are closed as `done`, `wontfix` or `duplicate`.
 

@@ -72,6 +72,9 @@ def tickets(items: list[dict]) -> str:
     return table(rows, cols, flex="title") + footer
 
 
+LONG_FIELDS = ("description", "ai_rationale", "resolution_note", "brief", "state", "notes")
+
+
 def event_line(e: dict, width: int | None = None) -> str:
     """One line per audit-log event: when, who, what."""
     what = e["kind"].replace("_", " ")
@@ -80,7 +83,10 @@ def event_line(e: dict, width: int | None = None) -> str:
                               "ticket_updated": ""}.get(e["kind"], " " + what)
     if e.get("field"):
         old, new = e.get("old_value"), e.get("new_value")
-        change = f"{old} -> {new}" if old not in (None, "") else (new if new not in (None, "") else "cleared")
+        if e["field"].rsplit(".", 1)[-1] in LONG_FIELDS:  # free text: the new text only (old is in --format json)
+            change = new if new not in (None, "") else "cleared"
+        else:
+            change = f"{old} -> {new}" if old not in (None, "") else (new if new not in (None, "") else "cleared")
         what += f" {e['field']}: {change}"
     elif e.get("body") and e["kind"] != "ticket_created":
         what += f": {e['body']}"

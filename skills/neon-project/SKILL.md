@@ -84,7 +84,7 @@ neon ticket update ACME-12 --status done --fixed-in a1b2c3d \
   --resolution "Exports no longer time out on large projects"
 neon ticket update ACME-13 --status duplicate --duplicate-of ACME-12
 neon ticket update ACME-14 --status wontfix --comment "out of scope per brief"
-neon ticket update ACME-15 --urgency P1 --release 1.4.1 --rationale "customer escalation"
+neon ticket update ACME-15 --urgency P1 --release 1.4.1 --append-rationale "Raised to P1 for 1.4.1: customer escalation"
 neon ticket update ACME-16 --type bug --urgency P1 --correction   # the user corrects the AI's triage
 neon ticket comment ACME-12 "repro steps confirmed on staging"
 ```
@@ -127,8 +127,11 @@ neon ticket update ACME-12 --add-tag regression --remove-tag needs-triage
 neon ticket update ACME-12 --description "..." --expect-version 7
 ```
 
-Always add a `--comment` explaining *why* for status changes other than starting work, and a
-`--rationale` when you change urgency or release.
+Always add a `--comment` explaining *why* for status changes other than starting work, and
+`--append-rationale "..."` when you change urgency or release: it adds a dated paragraph to the
+ticket's rationale and keeps the original triage reasoning (`--rationale` replaces it). History
+keeps the old and new text of every free-text field (description, rationale, resolution), so
+`neon ticket history KEY` shows what a rewrite replaced.
 
 When closing as **done**, pass `--fixed-in` with the commit SHA or PR URL that resolved it, and
 `--resolution` with one plain-language, user-facing line describing the outcome (it can end up
