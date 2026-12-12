@@ -185,4 +185,7 @@ step idempotency;   K1=$(neon --idempotency-key smoke-idem-1 ticket create --tit
                     [[ $(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $NEON_TOKEN" -H 'Idempotency-Key: smoke-idem-1' \
                       -H 'Content-Type: application/json' -d '{"title":"Other","type":"chore","urgency":"P3"}' "$NEON_URL/api/v1/projects/smoke/tickets") == 422 ]]
                     { neon ticket list -q Once --brief | grep -c '"key"'; } | grep -qx 1
+step unknown-field; { neon ticket update SMK-1 --json - <<<'{"urgancy":"P0"}' 2>&1 || true; } | grep -q "HTTP 400: unknown field: 'urgancy' (did you mean 'urgency'?)"
+step json-aliases;  echo '{"title":"Aliased","type":"performance","urgency":"P3","release":"backlog","rationale":"r"}' \
+                      | neon ticket create --json - | grep -q '"ai_rationale": "r"'
 echo "smoke OK"
