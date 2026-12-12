@@ -286,6 +286,12 @@ localhost (or over your private network) only. For nginx:
 location = /metrics { deny all; }
 ```
 
+**Connection limits.** A connection that stays idle, or stops sending in the middle of a request,
+for `NEON_REQUEST_TIMEOUT` seconds (default 30) is closed (a stalled request body gets 408). At most
+`NEON_MAX_CONNECTIONS` connections (default 64) are served at once; beyond that new connections get an
+immediate `503` with `Retry-After: 1` and are closed (logged as a warning). A reverse proxy in front
+usually enforces its own timeouts too.
+
 **Backups.** `neon-backup.timer` runs every 6h (and catches up after downtime). Each backup is
 an online SQLite snapshot, safe while the server is writing. It is checked with `PRAGMA integrity_check`
 before it is kept, then gzipped, fsynced and atomically renamed. Retention keeps the newest 28
