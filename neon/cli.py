@@ -377,6 +377,7 @@ def build_parser() -> argparse.ArgumentParser:
     rs.add_argument("--title")
     rs.add_argument("--notes")
     rs.add_argument("--create", action="store_true", help="create the release if it does not exist yet")
+    rs.add_argument("--reopen", action="store_true", help="confirm shipping a release that was cancelled")
 
     tk = sub.add_parser("token", help="per-actor API tokens (needs the admin token)").add_subparsers(
         dest="action", required=True)
@@ -521,6 +522,8 @@ def run(argv=None) -> object:
             body["create"] = True
         if args.force:
             body["force"] = True
+        if args.reopen:
+            body["reopen"] = True
         return c.request("POST", f"{base}/{_q(args.version)}/ship", body)
     if cmd == "token":
         if action == "list":

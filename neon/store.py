@@ -748,12 +748,22 @@ class Store:
         force = payload.get("force", False)
         if not isinstance(force, bool):
             raise Invalid("'force' must be a boolean")
+        reopen = payload.get("reopen", False)
+        if not isinstance(reopen, bool):
+            raise Invalid("'reopen' must be a boolean")
         with self.tx() as conn:
             ts = self._now()
             project = self._project_row(conn, slug)
             rel = self._get_release(conn, project["id"], version)
             if rel is None and not create:
                 raise NotFound(f"release {version} not found; create it first or pass create=true (CLI: --create)")
+            # NEON-70: a cancelled release was decided against; shipping it (and bumping the project
+            # version) needs the same explicit confirmation as moving a shipped release back.
+            was_cancelled = rel is not None and rel["status"] == "cancelled"
+            if was_cancelled and not reopen:
+                raise Conflict(f"release {version} is cancelled; pass reopen=true (CLI: --reopen) to ship it"
+                               f" anyway, or move it back to planned first ('neon release update {version}"
+                               " --status planned')")
             unfinished = conn.execute(
                 f"SELECT id, key FROM tickets WHERE project_id=? AND target_release=?"
                 f" AND status IN ({','.join('?' * len(ACTIVE_STATUSES))}) ORDER BY id",
@@ -798,7 +808,8 @@ class Store:
             else:
                 conn.execute("UPDATE releases SET status='released', released_at=?, updated_at=? WHERE id=?",
                              (ts, ts, rel["id"]))
-            self._event(conn, project["id"], "release_shipped", actor, field="version", new=version)
+            self._event(conn, project["id"], "release_shipped", actor, field="version", new=version,
+                        body="was cancelled; shipped with reopen" if was_cancelled else None)
             title = rel["title"] if rel is not None else _text(payload, "title", max_len=200)
             self._notify({"kind": "release_shipped", "project": slug, "actor": actor, "ts": ts,
                           "release": {"version": version, "title": title}})

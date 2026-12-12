@@ -71,6 +71,9 @@ step ship;          neon release ship 1.0.1 | grep -q '"project_version": "1.0.1
 step reopen-guard;  { neon release update 1.0.1 --status planned 2>&1 || true; } | grep -q 'HTTP 409: .*--reopen'
 step reopen;        neon release update 1.0.1 --status planned --reopen | grep -q '"released_at": null'
 step reship;        neon release ship 1.0.1 | grep -q '"status": "released"'
+step ship-cancelled; neon release create 1.0.5 --status cancelled >/dev/null
+                    { neon release ship 1.0.5 2>&1 || true; } | grep -q 'HTTP 409: release 1.0.5 is cancelled'
+                    neon release ship 1.0.5 --reopen | grep '"project_version": "1.0.5"' >/dev/null
 step patchnotes;    neon patchnotes --version 1.0.1 | grep -q 'Crash on save (SMK-1)$'
 step resolution;    neon patchnotes --version 1.0.1 --with-resolution | grep -q 'Crash on save (SMK-1) — Saving works again'
 step attention;     neon ticket create --title "Unplanned" --type bug --urgency P2 >/dev/null
@@ -115,5 +118,5 @@ step http-public;   { NEON_PUBLIC_URL=http://neon.example python3 -m neon.server
 step probe;         python3 -m neon.health --url "$NEON_URL" | grep -q '"public": {"status": "ok"'
 step metrics-auth;  [[ $(curl -s -o /dev/null -w '%{http_code}' "$NEON_URL/metrics") == 401 ]]
 step metrics;       curl -fsS -H "Authorization: Bearer $NEON_METRICS_TOKEN" "$NEON_URL/metrics" | grep -q 'neon_tickets{project="smoke"'
-step webhook-metrics; curl -fsS -H "Authorization: Bearer $NEON_METRICS_TOKEN" "$NEON_URL/metrics" | grep -q 'neon_webhooks_total{result="delivered"} 3'   # P1 create, ship, reship
+step webhook-metrics; curl -fsS -H "Authorization: Bearer $NEON_METRICS_TOKEN" "$NEON_URL/metrics" | grep -q 'neon_webhooks_total{result="delivered"} 4'   # P1 create, ship, reship, ship-cancelled
 echo "smoke OK"
