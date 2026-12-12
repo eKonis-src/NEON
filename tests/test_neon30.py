@@ -163,7 +163,7 @@ class TestMigration(StoreCase):
         path = os.path.join(self.tmp.name, "old.db")
         conn = db.connect(path)
         for v in sorted(db.MIGRATIONS):
-            if v >= 13:
+            if v >= 12:
                 break
             m = db.MIGRATIONS[v]
             for stmt in (m if isinstance(m, list) else db._split(m)):

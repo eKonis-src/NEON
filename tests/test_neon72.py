@@ -141,7 +141,7 @@ class TestMigrationBackfill(unittest.TestCase):
             path = os.path.join(tmp, "old.db")
             conn = db.connect(path)
             for v in sorted(db.MIGRATIONS):
-                if v >= 15:
+                if v >= 13:
                     break
                 m = db.MIGRATIONS[v]
                 for stmt in (m if isinstance(m, list) else db._split(m)):
