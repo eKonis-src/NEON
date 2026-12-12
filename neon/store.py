@@ -67,8 +67,9 @@ ATTENTION_LIMIT = 50
 DEFAULT_STALE_DAYS = 7
 
 # Full-text search (NEON-11). bm25 column weights follow the tickets_fts column order:
-# title, description, raw_feedback, component, tags.
-FTS_WEIGHTS = (5.0, 1.0, 1.0, 2.0, 2.0)
+# title, description, raw_feedback, component, tags, notes (NEON-68: comments and report text,
+# weighted below the ticket's own text).
+FTS_WEIGHTS = (5.0, 1.0, 1.0, 2.0, 2.0, 0.5)
 FTS_RANK = "bm25(tickets_fts, " + ", ".join(str(w) for w in FTS_WEIGHTS) + ")"
 STOPWORDS = frozenset("""
     a about above after again against all also am an and any are as at be because been before being
@@ -594,6 +595,22 @@ class Store:
             cur = row[0]
             chain.append(cur)
 
+    def _notes(self, conn, ticket_id: int) -> str:
+        """Search text for tickets_fts.notes (NEON-68): the ticket's comments, then the feedback of
+        every report in `get_ticket(...)["reports"]` (its own, and those of merged duplicates)."""
+        return conn.execute(
+            self._SUBTREE_CTE + "SELECT COALESCE(group_concat(body, char(10)), '') FROM ("
+            " SELECT id AS ord, body FROM events WHERE ticket_id=? AND kind='comment'"
+            " UNION ALL SELECT id, body FROM events WHERE kind='report' AND ticket_id IN (SELECT id FROM sub)"
+            " UNION ALL SELECT 0, COALESCE(NULLIF(raw_feedback, ''), NULLIF(description, ''), title) FROM tickets"
+            "  WHERE id IN (SELECT id FROM sub) AND id<>? ORDER BY 1)",
+            (ticket_id, ticket_id, ticket_id)).fetchone()[0]
+
+    def _index_notes(self, conn, ticket_ids) -> None:
+        """Refresh the FTS `notes` column of each ticket (after a comment, report or (un)merge)."""
+        for tid in dict.fromkeys(ticket_ids):
+            conn.execute("UPDATE tickets_fts SET notes=? WHERE rowid=?", (self._notes(conn, tid), tid))
+
     def _recount(self, conn, ticket_ids, actor: str | None, reason: Callable[[int], str | None]):
         """Recompute report_count (merged tickets + report events of the merged subtree) for each
         ticket; on a change bump updated_at and, when `reason(id)` gives one, log it."""
@@ -626,6 +643,7 @@ class Store:
             return None
 
         self._recount(conn, [*before[1:], *after[1:]], actor, reason)
+        self._index_notes(conn, [*before[1:], *after[1:]])
 
     # ------------------------------------------------------------------ projects
     def create_project(self, payload: dict, actor: str | None = None) -> dict:
@@ -1180,6 +1198,8 @@ class Store:
                     self._sync_duplicate_link(conn, row, target, actor, ts)
                 if "duplicate_of" in changed or "status" in changed:
                     self._remerge(conn, row, chain, actor)
+                elif changed.keys() & {"title", "description", "raw_feedback"}:
+                    self._index_notes(conn, chain[1:])  # a merged duplicate's original report text
                 if "urgency" in changed:
                     slug = conn.execute("SELECT slug FROM projects WHERE id=?", (row["project_id"],)).fetchone()[0]
                     after = {**dict(row), **changed}
@@ -1189,6 +1209,7 @@ class Store:
             if comment:
                 conn.execute("UPDATE tickets SET updated_at=? WHERE id=?", (ts, row["id"]))
                 self._event(conn, row["project_id"], "comment", actor, ticket_id=row["id"], body=comment)
+                self._index_notes(conn, [row["id"]])
             ticket = _with_warnings(self.get_ticket(key))  # NEON-61: inside the write transaction
             ticket["warnings"] += extra_warnings
             return ticket
@@ -1363,6 +1384,7 @@ class Store:
             chain = self._report_chain(conn, row["id"])
             self._recount(conn, chain, actor,
                           lambda tid: None if tid == row["id"] else f"new report on duplicate {row['key']}")
+            self._index_notes(conn, chain)
             canonical = conn.execute("SELECT key FROM tickets WHERE id=?", (chain[-1],)).fetchone()[0]
             ticket = self.get_ticket(key)  # NEON-61: inside the write transaction
             ticket["warnings"] = [] if len(chain) == 1 else [

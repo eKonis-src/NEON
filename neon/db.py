@@ -166,6 +166,47 @@ MIGRATIONS: dict[int, str | list[str]] = {
             UPDATE tickets SET version = old.version + 1 WHERE id = new.id;
         END""",
     ],
+    # NEON-68: report and comment text become searchable. tickets_fts turns into a regular FTS5 table
+    # (it keeps its own copy of the text) with an extra `notes` column: the ticket's comments, its
+    # reports and those of tickets merged into it as duplicates (NEON-34), incl. each merged ticket's
+    # original feedback. Ticket columns stay in sync through triggers; `notes` is maintained by the
+    # store (Store._index_notes) because it spans the duplicate subtree, which triggers can't walk.
+    9: [
+        "DROP TRIGGER tickets_fts_ai",
+        "DROP TRIGGER tickets_fts_ad",
+        "DROP TRIGGER tickets_fts_au",
+        "DROP TABLE tickets_fts",
+        """CREATE VIRTUAL TABLE tickets_fts USING fts5(
+            title, description, raw_feedback, component, tags, notes, tokenize='porter unicode61')""",
+        """CREATE TRIGGER tickets_fts_ai AFTER INSERT ON tickets BEGIN
+            INSERT INTO tickets_fts(rowid, title, description, raw_feedback, component, tags, notes)
+            VALUES (new.id, new.title, new.description, new.raw_feedback, new.component, new.tags, '');
+        END""",
+        """CREATE TRIGGER tickets_fts_ad AFTER DELETE ON tickets BEGIN
+            DELETE FROM tickets_fts WHERE rowid = old.id;
+        END""",
+        """CREATE TRIGGER tickets_fts_au AFTER UPDATE OF title, description, raw_feedback, component, tags
+            ON tickets BEGIN
+            UPDATE tickets_fts SET title = new.title, description = new.description,
+                raw_feedback = new.raw_feedback, component = new.component, tags = new.tags
+            WHERE rowid = new.id;
+        END""",
+        # backfill: same text as Store._index_notes, for every ticket at once
+        """WITH RECURSIVE sub(root, id) AS (
+            SELECT id, id FROM tickets
+            UNION SELECT sub.root, l.src_ticket_id FROM ticket_links l JOIN sub ON l.dst_ticket_id = sub.id
+                JOIN tickets d ON d.id = l.src_ticket_id WHERE l.kind = 'duplicate_of' AND d.status = 'duplicate'),
+        texts(root, ord, body) AS (
+            SELECT ticket_id, id, body FROM events WHERE kind = 'comment' AND ticket_id IS NOT NULL
+            UNION ALL SELECT sub.root, e.id, e.body FROM sub JOIN events e ON e.ticket_id = sub.id AND e.kind = 'report'
+            UNION ALL SELECT sub.root, 0, COALESCE(NULLIF(d.raw_feedback, ''), NULLIF(d.description, ''), d.title)
+                FROM sub JOIN tickets d ON d.id = sub.id WHERE sub.id <> sub.root)
+        INSERT INTO tickets_fts(rowid, title, description, raw_feedback, component, tags, notes)
+        SELECT t.id, t.title, t.description, t.raw_feedback, t.component, t.tags,
+               COALESCE((SELECT group_concat(body, char(10)) FROM
+                         (SELECT body FROM texts WHERE texts.root = t.id ORDER BY ord)), '')
+          FROM tickets t""",
+    ],
     # NEON-72: the done tickets a release contained when it shipped (with the resolution they shipped
     # with), so its patch notes stay stable when a ticket is reopened or retargeted afterwards.
     # Backfilled for releases already shipped from what they contain now.
