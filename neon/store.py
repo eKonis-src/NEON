@@ -47,6 +47,7 @@ RESERVED_TOKEN_NAMES = ("admin", "anonymous")  # identities the server derives i
 TOKEN_PREFIX = "neon_"
 LAST_USED_RESOLUTION = timedelta(minutes=1)
 BACKLOG = "backlog"
+MAX_TAGS = 30
 # Attention kinds, in sort order (after urgency). See Store.summary.
 ATTENTION_KINDS = ("urgent_not_started", "urgent_unassigned", "stale_blocked",
                    "released_target", "no_release", "cancelled_target")
@@ -122,6 +123,17 @@ class Conflict(NeonError):
     status = 409
 
 
+class StaleVersion(Conflict):
+    """The ticket changed since the caller read it (expected_version / If-Match mismatch, NEON-59).
+    409 for a body `expected_version`; the HTTP layer answers 412 when the check came from If-Match."""
+
+    def __init__(self, key: str, current: int, expected):
+        want = ", ".join(str(v) for v in sorted(expected))
+        super().__init__(f"{key} has changed: it is at version {current}, you expected {want};"
+                         " re-read the ticket and retry")
+        self.current = current
+
+
 def parse_semver(v: str) -> tuple[int, int, int]:
     m = SEMVER_RE.match(v or "")
     if not m:
@@ -171,15 +183,32 @@ def _release_ref(payload: dict, field: str = "target_release"):
     return value
 
 
-def _tags(payload: dict):
-    if payload.get("tags") is None:
+def _tag_set(payload: dict, field: str) -> set[str] | None:
+    """Normalised tags from a list of strings or a comma-separated string (None if absent)."""
+    if payload.get(field) is None:
         return None
-    tags = payload["tags"]
+    tags = payload[field]
     if isinstance(tags, str):
         tags = [t for t in (s.strip() for s in tags.split(",")) if t]
     if not isinstance(tags, list) or not all(isinstance(t, str) for t in tags):
-        raise Invalid("'tags' must be a list of strings")
-    return sorted({t.strip().lower() for t in tags if t.strip()})[:30]
+        raise Invalid(f"'{field}' must be a list of strings")
+    return {t.strip().lower() for t in tags if t.strip()}
+
+
+def _tags(payload: dict):
+    tags = _tag_set(payload, "tags")
+    return None if tags is None else sorted(tags)[:MAX_TAGS]
+
+
+def _expected_version(payload: dict) -> int | None:
+    value = payload.get("expected_version")
+    if value is None:
+        return None
+    if isinstance(value, str) and value.strip().isdigit():
+        value = int(value)
+    if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+        raise Invalid("'expected_version' must be a positive integer (the ticket's 'version')")
+    return value
 
 
 def _confidence(payload: dict):
@@ -731,7 +760,14 @@ class Store:
         ]
         return ticket
 
-    def update_ticket(self, key: str, payload: dict, actor: str | None = None) -> dict:
+    def update_ticket(self, key: str, payload: dict, actor: str | None = None, *,
+                      if_match: set[int] | None = None,
+                      guard: Callable[[sqlite3.Row, dict], None] | None = None) -> dict:
+        """Partial update. Optimistic concurrency (NEON-59): `expected_version` in the payload, or
+        `if_match` (versions from an HTTP If-Match header), must name the ticket's current version or
+        StaleVersion is raised and nothing changes. `add_tags` / `remove_tags` edit the tag set
+        atomically. `guard(row, updates)` may raise to veto the write
+        (or adjust `updates`). All checks run inside the write tx."""
         updates: dict[str, Any] = {}
         simple = {"title": 200, "description": 50000, "component": 100, "assignee": 200,
                   "reporter": 200, "source": 200, "ai_rationale": 10000, "duplicate_of": 30,
@@ -750,14 +786,31 @@ class Store:
             updates["target_release"] = _release_ref(payload)
         if "tags" in payload:
             updates["tags"] = json.dumps(_tags(payload) or [])
+        add_tags, remove_tags = _tag_set(payload, "add_tags"), _tag_set(payload, "remove_tags")
+        if "tags" in updates and (add_tags or remove_tags):
+            raise Invalid("use either 'tags' (replace the whole list) or 'add_tags'/'remove_tags', not both")
+        if add_tags and remove_tags and add_tags & remove_tags:
+            raise Invalid(f"tags both added and removed: {', '.join(sorted(add_tags & remove_tags))}")
         if "confidence" in payload:
             updates["confidence"] = _confidence(payload)
+        expected = {v} if (v := _expected_version(payload)) is not None else None
+        if if_match is not None:
+            expected = if_match if expected is None else expected & if_match
         comment = _text(payload, "comment", max_len=20000)
-        if not updates and not comment:
+        if not updates and not comment and add_tags is None and remove_tags is None:
             raise Invalid("nothing to update")
         ts = db.now()
         with self.tx() as conn:
             row = self._ticket_row(conn, key)
+            if expected is not None and row["version"] not in expected:
+                raise StaleVersion(row["key"], row["version"], expected)
+            if guard is not None:
+                guard(row, updates)
+            if add_tags or remove_tags:
+                tags = (set(json.loads(row["tags"])) | (add_tags or set())) - (remove_tags or set())
+                if len(tags) > MAX_TAGS:
+                    raise Invalid(f"a ticket can have at most {MAX_TAGS} tags ({len(tags)} after this change)")
+                updates["tags"] = json.dumps(sorted(tags))
             changed = {k: v for k, v in updates.items() if row[k] != v}
             target = None
             if "status" in changed or "duplicate_of" in changed:
@@ -795,6 +848,31 @@ class Store:
                 conn.execute("UPDATE tickets SET updated_at=? WHERE id=?", (ts, row["id"]))
                 self._event(conn, row["project_id"], "comment", actor, ticket_id=row["id"], body=comment)
         return _with_warnings(self.get_ticket(key))
+
+    def claim_ticket(self, key: str, payload: dict, actor: str | None = None, *,
+                     if_match: set[int] | None = None) -> dict:
+        """Atomically take a ticket (NEON-59): succeeds only if it is open and unassigned, or already
+        assigned to the same assignee and still active; then status -> in_progress, assignee set.
+        Otherwise Conflict (409) and nothing changes. Of N concurrent claims exactly one wins."""
+        assignee = _text(payload, "assignee", max_len=200) or (actor or "").strip()[:200]
+        if not assignee:
+            raise Invalid("'assignee' is required (no actor to default to)")
+        update = {"status": "in_progress", "assignee": assignee}
+        for f in ("comment", "expected_version"):
+            if payload.get(f) is not None:
+                update[f] = payload[f]
+
+        def claimable(row: sqlite3.Row, updates: dict) -> None:
+            if row["assignee"] and row["assignee"] != assignee:
+                raise Conflict(f"{row['key']} is already claimed by {row['assignee']} (status {row['status']})")
+            if row["assignee"] == assignee and row["status"] in ACTIVE_STATUSES:
+                if row["status"] != "open":
+                    updates.pop("status", None)  # re-claim by the holder: don't undo blocked/in_review
+                return
+            if row["status"] != "open":
+                raise Conflict(f"{row['key']} is not open (status {row['status']}); only open tickets can be claimed")
+
+        return self.update_ticket(key, update, actor, if_match=if_match, guard=claimable)
 
     @staticmethod
     def _link_payload(payload: dict) -> tuple[str, str]:
