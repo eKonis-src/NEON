@@ -62,6 +62,8 @@ def tickets(items: list[dict]) -> str:
             ("release", "VERSION"), ("title", "TITLE"), ("reports", "REP"), ("updated", "UPDATED")]
     if items and "score" in items[0]:
         cols.append(("score", "SCORE"))
+    if len({t.get("project") for t in items}) > 1:  # cross-project list (NEON-94)
+        cols.insert(1, ("project", "PROJECT"))
     footer = f"\n{len(items)} ticket{'s' if len(items) != 1 else ''}"
     return table(rows, cols, flex="title") + footer
 

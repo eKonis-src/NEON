@@ -78,6 +78,9 @@ step if-match;      [[ $(curl -s -o /dev/null -w '%{http_code}' -X PATCH -H "Aut
                     curl -fsS -D - -o /dev/null -H "Authorization: Bearer $NEON_TOKEN" "$NEON_URL/api/v1/tickets/SMK-4" | grep -qi '^etag: "'
 step webhook-ship;  hooked 'smoke 1.0.1 shipped'
 step updates;       neon updates --since 1h | grep -q release_shipped
+step mine;          neon mine | grep -q '"key": "SMK-4"'
+                    neon ticket list --all-projects --assignee none --brief | grep -q '"project": "smoke"'
+                    neon updates --all-projects --since 1h | grep -q '"project": "smoke"'
 step token-create;  BOT=$(neon token create smoke-bot | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
 step token-actor;   NEON_TOKEN=$BOT neon ticket comment SMK-1 "via token" >/dev/null
                     neon ticket history SMK-1 | grep -q '"actor": "smoke-bot (via smoke)"'
