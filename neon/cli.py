@@ -21,6 +21,7 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 
 from . import table
+from .config import is_loopback_host
 
 CONFIG_PATH = os.path.expanduser(os.environ.get("NEON_CONFIG", "~/.config/neon/config.json"))
 
@@ -135,7 +136,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("health", help="service readiness")
-    ui = sub.add_parser("ui", help="print (or open) the web UI URL, signed in with your token")
+    ui = sub.add_parser("ui", help="print (or open) the web UI URL, signed in with your token (uses the"
+                                   " server's NEON_PUBLIC_URL when it has one)")
     ui.add_argument("--open", action="store_true", help="open it in the default browser")
     ui.add_argument("--no-token", action="store_true", help="leave the token out of the URL")
     sm = sub.add_parser("summary", help="project dashboard: brief, state, version, counts, urgent tickets,"
@@ -325,7 +327,15 @@ def run(argv=None) -> object:
             raise SystemExit(f"neon: cannot reach {c.url} ({e.reason})") from None
     if cmd == "ui":
         query = {} if args.no_token or not token else {"token": token}
-        link = f"{c.url}/#/{_q(project) + '/dashboard' if project else ''}"
+        base = c.url
+        if is_loopback_host(urllib.parse.urlsplit(c.url).hostname):
+            # NEON-84: on the server (or through an SSH tunnel) print the address other people use,
+            # NEON_PUBLIC_URL as reported by the server. A remote client's own URL already is that.
+            try:
+                base = (c.request("GET", "/version").get("public_url") or base).rstrip("/")
+            except (SystemExit, AttributeError, ValueError):
+                pass
+        link = f"{base}/#/{_q(project) + '/dashboard' if project else ''}"
         link += ("?" + urllib.parse.urlencode(query)) if query else ""
         if args.open:
             import webbrowser

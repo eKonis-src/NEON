@@ -5,6 +5,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="$(mktemp -d)"; trap 'kill $PID $HOOK_PID 2>/dev/null || true; rm -rf "$WORK"' EXIT
 export PYTHONPATH="$ROOT" NEON_DB="$WORK/neon.db" NEON_BACKUP_DIR="$WORK/backups" NEON_PORT="${NEON_PORT:-16399}"
 export NEON_TOKEN=smoke-token NEON_METRICS_TOKEN=smoke-metrics NEON_URL="http://127.0.0.1:$NEON_PORT" NEON_CONFIG="$WORK/none.json" NEON_ACTOR=smoke
+export NEON_PUBLIC_URL="http://localhost:$NEON_PORT"   # loopback http is allowed; https:// in real setups
 neon() { "$ROOT/bin/neon" "$@"; }
 
 # Webhook receiver on a free port: appends each POSTed body to hooks.jsonl.
@@ -87,7 +88,11 @@ step token-revoke;  neon token revoke smoke-bot | grep -q '"active": false'
 step backup;        python3 -m neon.backup run | grep -q sha256
 step readiness;     neon health | grep -q '"status": "ok"'
 step verify-backup; BK=("$NEON_BACKUP_DIR"/neon-*.db.gz); python3 -m neon.backup verify "${BK[0]}" | grep -q '"ok": true'
-step probe;         python3 -m neon.health --url "$NEON_URL" >/dev/null
+step public-url;    neon ui --no-token | grep -q "^http://localhost:$NEON_PORT/#/smoke/dashboard$"
+                    curl -fsS "$NEON_URL/version" | grep -q "\"public_url\": \"http://localhost:$NEON_PORT\""
+step bind-refused;  { NEON_HOST=0.0.0.0 NEON_PORT=0 python3 -m neon.server 2>&1 || true; } | grep -q 'refusing to listen on 0.0.0.0 over plain HTTP'
+step http-public;   { NEON_PUBLIC_URL=http://neon.example python3 -m neon.server 2>&1 || true; } | grep -q 'NEON_PUBLIC_URL must use https://'
+step probe;         python3 -m neon.health --url "$NEON_URL" | grep -q '"public": {"status": "ok"'
 step metrics-auth;  [[ $(curl -s -o /dev/null -w '%{http_code}' "$NEON_URL/metrics") == 401 ]]
 step metrics;       curl -fsS -H "Authorization: Bearer $NEON_METRICS_TOKEN" "$NEON_URL/metrics" | grep -q 'neon_tickets{project="smoke"'
 step webhook-metrics; curl -fsS -H "Authorization: Bearer $NEON_METRICS_TOKEN" "$NEON_URL/metrics" | grep -q 'neon_webhooks_total{result="delivered"} 3'   # P1 create, ship, reship

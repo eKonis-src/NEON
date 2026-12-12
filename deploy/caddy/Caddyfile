@@ -1,0 +1,26 @@
+# NEON behind Caddy: public HTTPS with an automatic Let's Encrypt certificate (NEON-84).
+#
+# 1. Point a DNS A/AAAA record for your domain at this server; open ports 80 and 443.
+# 2. Replace neon.example.com below with your domain (`install.sh --public-url` writes a ready
+#    copy to /etc/neon/Caddyfile), then: sudo install -m 0644 <file> /etc/caddy/Caddyfile
+#    && sudo systemctl reload caddy
+#
+# NEON itself keeps listening on 127.0.0.1:6366 only; Caddy is the only thing on the network.
+# Plain http:// requests are redirected to https:// by Caddy, but configure clients with the
+# https:// URL so the token never goes out unencrypted.
+
+neon.example.com {
+	# Prometheus metrics stay private: scrape them on localhost.
+	respond /metrics 404
+
+	reverse_proxy 127.0.0.1:6366
+
+	encode gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		-Server
+	}
+	log
+}
