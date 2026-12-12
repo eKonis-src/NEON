@@ -268,27 +268,6 @@ MIGRATIONS: dict[int, str | list[str]] = {
                          (SELECT body FROM texts WHERE texts.root = t.id ORDER BY ord)), '')
           FROM tickets t""",
     ],
-    # NEON-72: the done tickets a release contained when it shipped (with the resolution they shipped
-    # with), so its patch notes stay stable when a ticket is reopened or retargeted afterwards.
-    # Backfilled for releases already shipped from what they contain now.
-    15: """
-    CREATE TABLE release_tickets (
-        release_id      INTEGER NOT NULL REFERENCES releases(id) ON DELETE CASCADE,
-        ticket_id       INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
-        fixed_in        TEXT,
-        resolution_note TEXT,
-        closed_at       TEXT,
-        shipped_at      TEXT NOT NULL,
-        PRIMARY KEY (release_id, ticket_id)
-    );
-    CREATE INDEX ix_release_tickets_ticket ON release_tickets(ticket_id);
-
-    INSERT OR IGNORE INTO release_tickets(release_id, ticket_id, fixed_in, resolution_note, closed_at, shipped_at)
-    SELECT r.id, t.id, t.fixed_in, t.resolution_note, t.closed_at, COALESCE(r.released_at, r.updated_at)
-      FROM releases r
-      JOIN tickets t ON t.project_id = r.project_id AND t.target_release = r.version AND t.status = 'done'
-     WHERE r.status = 'released';
-    """,
     # NEON-26: per-project settings (JSON object of documented keys, see store.SETTINGS) and the
     # triage review queue: tickets whose AI classification the project's triage_policy does not
     # let through on its own carry needs_review=1 until a human clears it.
@@ -297,10 +276,25 @@ MIGRATIONS: dict[int, str | list[str]] = {
     ALTER TABLE tickets ADD COLUMN needs_review INTEGER NOT NULL DEFAULT 0;
     CREATE INDEX ix_tickets_project_review ON tickets(project_id, needs_review);
     """,
+    # NEON-62: Idempotency-Key on creates. One row per (scope, key): the request's fingerprint and the
+    # response it got, written in the same transaction as the write itself. Pruned after the window.
+    11: """
+    CREATE TABLE idempotency_keys (
+        id           INTEGER PRIMARY KEY,
+        scope        TEXT NOT NULL,
+        key          TEXT NOT NULL,
+        fingerprint  TEXT NOT NULL,
+        status       INTEGER NOT NULL,
+        response     TEXT NOT NULL,
+        created_at   TEXT NOT NULL,
+        UNIQUE (scope, key)
+    );
+    CREATE INDEX ix_idempotency_keys_created ON idempotency_keys(created_at);
+    """,
     # NEON-30: raw feedback inbox. Items arrive `pending` (from Slack workflows, email-to-webhook,
     # support tools) and an agent resolves each one: filed/merged -> ticket_key, ignored -> note.
     # external_id makes intake idempotent per project (NULLs never collide in a UNIQUE index).
-    13: """
+    12: """
     CREATE TABLE inbox_items (
         id           INTEGER PRIMARY KEY,
         project_id   INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -322,20 +316,26 @@ MIGRATIONS: dict[int, str | list[str]] = {
     );
     CREATE INDEX ix_inbox_project_status ON inbox_items(project_id, status, id);
     """,
-    # NEON-62: Idempotency-Key on creates. One row per (scope, key): the request's fingerprint and the
-    # response it got, written in the same transaction as the write itself. Pruned after the window.
-    12: """
-    CREATE TABLE idempotency_keys (
-        id           INTEGER PRIMARY KEY,
-        scope        TEXT NOT NULL,
-        key          TEXT NOT NULL,
-        fingerprint  TEXT NOT NULL,
-        status       INTEGER NOT NULL,
-        response     TEXT NOT NULL,
-        created_at   TEXT NOT NULL,
-        UNIQUE (scope, key)
+    # NEON-72: the done tickets a release contained when it shipped (with the resolution they shipped
+    # with), so its patch notes stay stable when a ticket is reopened or retargeted afterwards.
+    # Backfilled for releases already shipped from what they contain now.
+    13: """
+    CREATE TABLE release_tickets (
+        release_id      INTEGER NOT NULL REFERENCES releases(id) ON DELETE CASCADE,
+        ticket_id       INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+        fixed_in        TEXT,
+        resolution_note TEXT,
+        closed_at       TEXT,
+        shipped_at      TEXT NOT NULL,
+        PRIMARY KEY (release_id, ticket_id)
     );
-    CREATE INDEX ix_idempotency_keys_created ON idempotency_keys(created_at);
+    CREATE INDEX ix_release_tickets_ticket ON release_tickets(ticket_id);
+
+    INSERT OR IGNORE INTO release_tickets(release_id, ticket_id, fixed_in, resolution_note, closed_at, shipped_at)
+    SELECT r.id, t.id, t.fixed_in, t.resolution_note, t.closed_at, COALESCE(r.released_at, r.updated_at)
+      FROM releases r
+      JOIN tickets t ON t.project_id = r.project_id AND t.target_release = r.version AND t.status = 'done'
+     WHERE r.status = 'released';
     """,
 }
 

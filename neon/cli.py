@@ -27,7 +27,7 @@ from datetime import datetime, timedelta, timezone
 from . import table
 from .config import is_loopback_host
 
-CONFIG_PATH = os.path.expanduser(os.environ.get("NEON_CONFIG", "~/.config/neon/config.json"))
+CONFIG_PATH = os.path.expanduser(os.environ.get("NEON_CONFIG") or "~/.config/neon/config.json")  # empty = unset
 
 
 def load_config() -> dict:
