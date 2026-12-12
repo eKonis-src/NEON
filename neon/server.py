@@ -3,7 +3,9 @@
     python3 -m neon.server
 
 Unauthenticated: GET /healthz, /readyz, /version, and /metrics unless NEON_METRICS_TOKEN is set
-(then /metrics needs `Authorization: Bearer` with that token or NEON_TOKEN).
+(then /metrics needs `Authorization: Bearer` with that token or NEON_TOKEN). The web UI's static
+files (GET / and /ui/*, from NEON_WEB_DIR) are open too: they hold no data, and the page itself
+calls /api/v1 with a token the user enters.
 Everything under /api/v1 requires `Authorization: Bearer <token>`: the admin token ($NEON_TOKEN)
 or an active per-actor token (see /api/v1/tokens, admin only). The actor recorded in the audit
 log is derived from the token (its name, or `admin`); an `X-Neon-Actor` header that differs is
@@ -26,6 +28,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
 from . import __version__, health
+from . import store as store_mod
 from .backup import last_backup
 from .config import Config
 from .store import TOKEN_PREFIX, NeonError, StaleVersion, Store
@@ -42,6 +45,19 @@ def route(method: str, pattern: str):
         ROUTES.append((method, re.compile(f"^{pattern}$"), fn.__name__))
         return fn
     return deco
+
+
+STATIC_TYPES = {
+    ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
+    ".mjs": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
+    ".json": "application/json; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png",
+    ".ico": "image/x-icon", ".woff2": "font/woff2", ".txt": "text/plain; charset=utf-8",
+    ".md": "text/markdown; charset=utf-8",
+}
+# The UI renders untrusted ticket text: scripts only from this origin, no framing, API on same origin.
+STATIC_CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:;"
+              " font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self';"
+              " frame-ancestors 'none'")
 
 
 class Forbidden(NeonError):
@@ -250,6 +266,53 @@ class Handler(BaseHTTPRequestHandler):
             lines += ["# TYPE neon_backup_age_seconds gauge", f"neon_backup_age_seconds {int(age)}"]
         self._send(200, "\n".join(lines) + "\n", "text/plain; version=0.0.4")
 
+    # ------------------------------------------------------------- web UI (static files)
+    def _send_static(self, rel: str):
+        root = self.cfg.web_dir
+        if not root:
+            raise store_mod.NotFound("web UI disabled (NEON_WEB_DIR=off)")
+        root = os.path.realpath(root)
+        full = os.path.realpath(os.path.join(root, rel))
+        ext = os.path.splitext(full)[1].lower()
+        if (os.path.commonpath([root, full]) != root or ext not in STATIC_TYPES
+                or not os.path.isfile(full) or "/." in "/" + rel):
+            raise store_mod.NotFound(f"not found: /{rel}")
+        with open(full, "rb") as f:
+            data = f.read()
+        self.send_response(200)
+        self.send_header("Content-Type", STATIC_TYPES[ext])
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-cache")  # revalidate: edits to the UI show up on reload
+        self.send_header("Content-Security-Policy", STATIC_CSP)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(data)
+        self._status = 200
+
+    @route("GET", "/")
+    def web_index(self):
+        self._send_static("index.html")
+
+    @route("GET", "/ui/(.+)")
+    def web_file(self, rel):
+        self._send_static(rel)
+
+    # ------------------------------------------------------------- meta
+    @route("GET", "/api/v1/meta")
+    def meta(self):
+        """Enumerations clients need to build forms and filters, so they never hard-code them."""
+        self._send(200, {
+            "version": __version__,
+            "types": list(store_mod.TYPES), "urgencies": list(store_mod.URGENCIES),
+            "urgency_labels": store_mod.URGENCY_LABELS, "statuses": list(store_mod.STATUSES),
+            "active_statuses": list(store_mod.ACTIVE_STATUSES), "closed_statuses": list(store_mod.CLOSED_STATUSES),
+            "release_statuses": list(store_mod.RELEASE_STATUSES), "link_kinds": list(store_mod.LINK_KINDS),
+            "sort_keys": list(store_mod.SORT_KEYS), "attention_kinds": list(store_mod.ATTENTION_KINDS),
+            "identity": self._identity or "anonymous", "is_admin": bool(self._is_admin or not self.cfg.token),
+        })
+
     # ------------------------------------------------------------- projects
     @route("GET", "/api/v1/projects")
     def projects_list(self):
@@ -316,6 +379,14 @@ class Handler(BaseHTTPRequestHandler):
     @route("GET", f"/api/v1/projects/{SEG}/tickets")
     def tickets_list(self, slug):
         self._send(200, self.store.list_tickets(slug, self.query))
+
+    @route("GET", f"/api/v1/projects/{SEG}/stats")
+    def tickets_stats(self, slug):
+        self._send(200, self.store.ticket_stats(slug, self.query))
+
+    @route("GET", f"/api/v1/projects/{SEG}/changes")
+    def project_changes(self, slug):
+        self._send(200, self.store.changes(slug, release=self.query.get("release")))
 
     @route("POST", f"/api/v1/projects/{SEG}/tickets")
     def tickets_create(self, slug):

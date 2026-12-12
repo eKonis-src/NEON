@@ -20,6 +20,8 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
+from . import table
+
 CONFIG_PATH = os.path.expanduser(os.environ.get("NEON_CONFIG", "~/.config/neon/config.json"))
 
 
@@ -113,6 +115,16 @@ TICKET_FIELDS = {
 }
 
 
+FORMATS = ("table", "json")
+
+
+def _fmt(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
+    """Commands that list things accept --format; table is the default on a terminal."""
+    parser.add_argument("--format", dest="out_format", choices=FORMATS,
+                        help="table (default when stdout is a terminal, or NEON_FORMAT) or json")
+    return parser
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="neon", description="NEON ticket service client",
                                 formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
@@ -123,13 +135,16 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("health", help="service readiness")
+    ui = sub.add_parser("ui", help="print (or open) the web UI URL, signed in with your token")
+    ui.add_argument("--open", action="store_true", help="open it in the default browser")
+    ui.add_argument("--no-token", action="store_true", help="leave the token out of the URL")
     sm = sub.add_parser("summary", help="project dashboard: brief, state, version, counts, urgent tickets,"
                                         " attention items")
     sm.add_argument("--stale-days", type=int, help="days a blocked ticket may go without updates (default 7)")
 
     # project
     proj = sub.add_parser("project", help="manage projects").add_subparsers(dest="action", required=True)
-    proj.add_parser("list")
+    _fmt(proj.add_parser("list"))
     proj.add_parser("show").add_argument("slug", nargs="?")
     c = proj.add_parser("create")
     c.add_argument("slug")
@@ -192,7 +207,7 @@ def build_parser() -> argparse.ArgumentParser:
     cl.add_argument("--assignee", help="who takes it (default: the token's name, else --actor)")
     cl.add_argument("--comment")
     cl.add_argument("--expect-version", "--if-unchanged", dest="expect_version", type=int, metavar="VERSION")
-    t.add_parser("history").add_argument("key")
+    _fmt(t.add_parser("history")).add_argument("key")
     cm = t.add_parser("comment")
     cm.add_argument("key")
     cm.add_argument("body")
@@ -207,7 +222,7 @@ def build_parser() -> argparse.ArgumentParser:
     rp.add_argument("--feedback", required=True, help="the new report, verbatim ('-' for stdin)")
     rp.add_argument("--source", help="where it came from (slack, email, user-call...)")
     rp.add_argument("--reporter")
-    ls = t.add_parser("list")
+    ls = _fmt(t.add_parser("list"))
     ls.add_argument("--status", help="comma list; 'active' = open,in_progress,blocked,in_review; 'closed'")
     ls.add_argument("--urgency", help="comma list, e.g. P0,P1")
     ls.add_argument("--type", help="comma list")
@@ -222,12 +237,13 @@ def build_parser() -> argparse.ArgumentParser:
                     help="relevance (default with -q) / reports = most reported first")
     ls.add_argument("--limit", type=int)
     ls.add_argument("--brief", action="store_true", help="compact one-line-per-ticket output")
-    sm = t.add_parser("similar", help="tickets most similar to a piece of text (dedupe), ranked by relevance")
+    sm = _fmt(t.add_parser("similar", help="tickets most similar to a piece of text (dedupe), ranked by relevance"))
     sm.add_argument("--text", required=True, help="free text, e.g. the restated issue ('-' reads stdin)")
     sm.add_argument("--status", choices=["active", "closed", "all"], help="default: active")
     sm.add_argument("--limit", type=int, help="1-50, default 5")
 
-    up = sub.add_parser("updates", help="activity feed (audit log) for a project")
+    up = _fmt(sub.add_parser("updates", help="activity feed (audit log) for a project, one line per event"
+                                         " on a terminal"))
     up.add_argument("--since", help="default 24h (none with --after-event)")
     up.add_argument("--after-event", type=int, metavar="ID",
                     help="only events after this event id, oldest first (cursor: pass the last id you saw)")
@@ -239,7 +255,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # releases
     r = sub.add_parser("release", help="manage releases").add_subparsers(dest="action", required=True)
-    r.add_parser("list").add_argument("--status")
+    _fmt(r.add_parser("list")).add_argument("--status")
     rc = r.add_parser("create")
     rc.add_argument("version")
     rc.add_argument("--title")
@@ -264,7 +280,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     tk = sub.add_parser("token", help="per-actor API tokens (needs the admin token)").add_subparsers(
         dest="action", required=True)
-    tk.add_parser("list")
+    _fmt(tk.add_parser("list"))
     for name, hlp in (("create", "create a token; the secret is printed only once"),
                       ("revoke", "revoke a token (it stops working; the row is kept)"),
                       ("rotate", "issue a new secret; the old one stops working")):
@@ -307,6 +323,14 @@ def run(argv=None) -> object:
             return json.loads(e.read())
         except urllib.error.URLError as e:
             raise SystemExit(f"neon: cannot reach {c.url} ({e.reason})") from None
+    if cmd == "ui":
+        query = {} if args.no_token or not token else {"token": token}
+        link = f"{c.url}/#/{_q(project) + '/dashboard' if project else ''}"
+        link += ("?" + urllib.parse.urlencode(query)) if query else ""
+        if args.open:
+            import webbrowser
+            webbrowser.open(link)
+        return link
     if cmd == "summary":
         qs = f"?stale_days={args.stale_days}" if args.stale_days is not None else ""
         return c.request("GET", f"/api/v1/projects/{need_project()}/summary{qs}")
@@ -408,8 +432,34 @@ def run(argv=None) -> object:
     raise SystemExit(f"neon: unknown command {cmd}")
 
 
+def output_format(args: argparse.Namespace) -> str:
+    """--format, else NEON_FORMAT, else table on a terminal and json in pipes (scripts, agents)."""
+    if not hasattr(args, "out_format"):
+        return "json"
+    chosen = args.out_format or os.environ.get("NEON_FORMAT", "").strip().lower()
+    if chosen in FORMATS:
+        return chosen
+    return "table" if sys.stdout.isatty() else "json"
+
+
+def render_table(args: argparse.Namespace, out: list) -> str:
+    """Table text for a list output of a command that accepts --format."""
+    kind = (args.cmd, getattr(args, "action", None))
+    if kind in (("ticket", "list"), ("ticket", "similar")):
+        return table.tickets(out)
+    if kind in (("updates", None), ("ticket", "history")):
+        return table.events(out)
+    return {("project", "list"): table.projects, ("release", "list"): table.releases,
+            ("token", "list"): table.tokens}[kind](out)
+
+
 def main(argv=None) -> int:
     out = run(argv)
+    if isinstance(out, list):  # only lists have a table form; parse again to learn the command and --format
+        args = build_parser().parse_args(argv)
+        if output_format(args) == "table":
+            sys.stdout.write(render_table(args, out) + "\n")
+            return 0
     if isinstance(out, dict):
         for w in out.get("warnings") or []:
             print(f"neon: warning: {w}", file=sys.stderr)
