@@ -528,7 +528,7 @@ class Store:
             except sqlite3.IntegrityError:
                 raise Conflict(f"project slug '{slug}' or key prefix '{prefix}' already exists") from None
             self._event(conn, cur.lastrowid, "project_created", actor, body=name)
-        return self.get_project(slug)
+            return self.get_project(slug)  # NEON-61: read back inside the write transaction
 
     def list_projects(self) -> list[dict]:
         rows = self.read().execute("SELECT * FROM projects ORDER BY slug").fetchall()
@@ -559,7 +559,7 @@ class Store:
                     self._event(conn, row["id"], "project_updated", actor, field=k,
                                 old=None if long else row[k], new=None if long else v,
                                 body=v if long else None)
-        return self.get_project(slug)
+            return self.get_project(slug)
 
     # ------------------------------------------------------------------ releases
     def list_releases(self, slug: str, status: str | None = None) -> list[dict]:
@@ -735,9 +735,9 @@ class Store:
                     self._event(conn, project["id"], "ticket_updated", actor, ticket_id=t["id"],
                                 field="target_release", old=version, new=carry, body="carried over at release")
             release = _row(self._get_release(conn, project["id"], version))
-        return {"release": release, "project_version": self.get_project(slug)["version"],
-                "unfinished": [t["key"] for t in unfinished], "carried_over_to": carry if unfinished else None,
-                "carry_over_release_created": carry_created}
+            return {"release": release, "project_version": self.get_project(slug)["version"],
+                    "unfinished": [t["key"] for t in unfinished], "carried_over_to": carry if unfinished else None,
+                    "carry_over_release_created": carry_created}
 
     def suggest_release(self, slug: str, urgency: str, type_: str) -> dict:
         """Deterministic semver-based release suggestion. Agents may override it with a rationale."""
@@ -825,7 +825,9 @@ class Store:
                 self._sync_duplicate_link(conn, src, target, actor, ts)
             self._notify({"kind": "ticket_created", "project": slug, "actor": actor, "ts": ts,
                           "ticket": {"key": key, **{f: values[f] for f in NOTIFY_TICKET_FIELDS}}})
-        return _with_warnings(self.get_ticket(key))
+            # NEON-61: read back inside the write transaction, so the response shows exactly this
+            # request's commit and never a later write by another client.
+            return _with_warnings(self.get_ticket(key))
 
     def get_ticket(self, key: str) -> dict:
         conn = self.read()
@@ -951,7 +953,7 @@ class Store:
             if comment:
                 conn.execute("UPDATE tickets SET updated_at=? WHERE id=?", (ts, row["id"]))
                 self._event(conn, row["project_id"], "comment", actor, ticket_id=row["id"], body=comment)
-        return _with_warnings(self.get_ticket(key))
+            return _with_warnings(self.get_ticket(key))  # NEON-61: inside the write transaction
 
     def claim_ticket(self, key: str, payload: dict, actor: str | None = None, *,
                      if_match: set[int] | None = None) -> dict:
@@ -1016,8 +1018,7 @@ class Store:
                     self._duplicate_linked(conn, dst, src["key"], actor)
             self._insert_link(conn, src, dst, kind, actor, ts)
             conn.execute("UPDATE tickets SET updated_at=? WHERE id IN (?,?)", (ts, src["id"], dst["id"]))
-            return_key = src["key"]
-        return self.get_ticket(return_key)
+            return self.get_ticket(src["key"])
 
     def remove_link(self, key: str, payload: dict, actor: str | None = None) -> dict:
         """Remove a link row; the audit log keeps link_added and gains link_removed on both tickets."""
@@ -1043,8 +1044,7 @@ class Store:
             a, b = (src, dst) if link["src_ticket_id"] == src["id"] else (dst, src)
             self._link_events(conn, "link_removed", a, b, kind, actor)
             conn.execute("UPDATE tickets SET updated_at=? WHERE id IN (?,?)", (ts, src["id"], dst["id"]))
-            return_key = src["key"]
-        return self.get_ticket(return_key)
+            return self.get_ticket(src["key"])
 
     def add_comment(self, key: str, body: str, actor: str | None = None) -> dict:
         if not isinstance(body, str) or not body.strip():
@@ -1066,7 +1066,7 @@ class Store:
                          (self._now(), row["id"]))
             self._event(conn, row["project_id"], "report", actor, ticket_id=row["id"],
                         field=source, new=reporter, body=feedback)
-        return self.get_ticket(key)
+            return self.get_ticket(key)
 
     @staticmethod
     def _ticket_where(project, filters: dict) -> tuple[list[str], list, list[str]]:
