@@ -113,6 +113,23 @@ class Handler(BaseHTTPRequestHandler):
             raise NeonError("invalid Content-Length header")
         return int(raw)
 
+    def _reject_framing(self) -> bool:
+        """Bodies are framed by Content-Length only (NEON-65). Transfer-Encoding (chunked or other)
+        or several Content-Length headers would leave body bytes to be parsed as the next request
+        on a keep-alive connection (request smuggling behind a proxy): answer and close."""
+        te = self.headers.get_all("Transfer-Encoding")
+        if te:
+            chunked = any("chunked" in v.lower() for v in te)
+            self._send(411 if chunked else 501,
+                       {"error": "Transfer-Encoding is not supported; send the body with Content-Length"},
+                       headers={"Connection": "close"})
+        elif len(self.headers.get_all("Content-Length") or []) > 1:
+            self._send(400, {"error": "multiple Content-Length headers"}, headers={"Connection": "close"})
+        else:
+            return False
+        self.close_connection = True
+        return True
+
     def _json_body(self) -> dict:
         length = self._content_length()
         if length > self.cfg.max_body_bytes:
@@ -177,6 +194,8 @@ class Handler(BaseHTTPRequestHandler):
         path = url.path.rstrip("/") or "/"
         self.query = {k: v[-1] for k, v in parse_qs(url.query).items()}
         try:
+            if self._reject_framing():
+                return
             for m, pattern, name in ROUTES:
                 match = pattern.match(path)
                 if match and m == method:
