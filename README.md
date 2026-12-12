@@ -92,6 +92,10 @@ and put it in their `~/.config/neon/config.json` (mode 0600) instead of the admi
 {"url": "http://127.0.0.1:6366", "token": "neon_...", "actor": "alice", "default_project": "myapp"}
 ```
 
+Check a client's setup with `neon whoami`: it prints who the server sees you as (`actor`, `name`,
+`token_name`, `auth`: `admin` / `token` / `none`, `is_admin`), the server version and the URL and
+default project in use. A 401 means the token is missing, wrong or revoked.
+
 Names are 1–40 characters: lowercase letters, digits, `.`, `_`, `-` (`admin` and `anonymous`
 are reserved).
 
@@ -193,6 +197,7 @@ neon patchnotes --version 1.1.0 [--format json] # or --since 14d
 neon patchnotes --version 1.1.0 --draft         # preview: all tickets of 1.1.0 (not wontfix/duplicate), with status
 neon patchnotes --version 1.1.0 --with-resolution  # append " — <resolution note>" to lines that have one (combines with --draft)
 neon health
+neon whoami                                     # actor, token name, admin?, server version, URL + default project in use
 neon ui [--open] [--no-token]                   # web UI link for the current project
 neon token create alice | list | rotate alice | revoke alice   # per-actor tokens (admin token only)
 ```
@@ -213,6 +218,7 @@ per-actor token (unknown or revoked → 401). The audit-log actor is derived fro
 | `GET /metrics` | Prometheus text: ticket gauges, DB size, backup age, uptime, webhook counters (when enabled). Open unless `NEON_METRICS_TOKEN` is set; then it needs `Authorization: Bearer` with that token (or the main token) |
 | `GET /`, `GET /ui/*` | web UI static files (no auth: they hold no data; the page calls `/api/v1` with the user's token). Served with a strict CSP. `NEON_WEB_DIR` overrides the folder, `off` disables |
 | `GET /api/v1/meta` | enumerations for clients (types, urgencies, statuses, active/closed statuses, release statuses, link kinds, sort keys, attention kinds), server version, and the caller's `identity` |
+| `GET /api/v1/me` | the caller: `{actor, name, token_name, auth, is_admin, server_version}`. `actor` is what the audit log records (`alice (via claude)`); `name` is the caller's own name as an assignee (the per-actor token's name; with the admin token or no auth, `X-Neon-Actor`, else `admin` / `anonymous`), the default `claim` assignee; `token_name` is the per-actor token's name (null for the admin token and without auth); `auth` is `admin`, `token` or `none` (no `NEON_TOKEN`: everything allowed, so `is_admin` is true) |
 | `GET, POST /api/v1/projects` | list / create |
 | `GET, PATCH /api/v1/projects/{slug}` | brief, state, version, name, repo_url |
 | `GET /api/v1/projects/{slug}/summary?stale_days=7` | dashboard, plus `attention` (≤50 items `{kind, key, title, urgency, status, target_release, detail}`, sorted by urgency then kind) and `attention_counts` per kind (uncapped). Kinds: `urgent_not_started` (P0/P1 still open), `urgent_unassigned` (active P0/P1, no assignee), `stale_blocked` (blocked, no update for more than `stale_days`, 1–365, default 7), `released_target` / `cancelled_target` (active, targeting a released / cancelled release), `no_release` (active, no target release; `backlog` counts as scheduled). Closed tickets never appear; `most_reported` = top 5 active tickets with `report_count` > 1 |
