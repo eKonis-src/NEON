@@ -94,6 +94,21 @@ def _read_text(value: str | None, file: str | None) -> str | None:
     return value
 
 
+def _canonical(extra: dict, mapping: dict) -> dict:
+    """--json keys may use the CLI flag names (NEON-66): `release` -> target_release, `rationale` ->
+    ai_rationale, `feedback` -> raw_feedback, `resolution` -> resolution_note, `fixed-in` -> fixed_in...
+    Other keys pass through unchanged; the server rejects unknown ones (HTTP 400, naming them)."""
+    out: dict = {}
+    for key, value in extra.items():
+        norm = key.replace("-", "_") if isinstance(key, str) else key
+        field = mapping.get(norm, norm) if norm not in mapping.values() else norm
+        if field in out and out[field] != value:
+            raise SystemExit(f"neon: --json gives {field!r} twice (as {key!r} and another name) with"
+                             " different values")
+        out[field] = value
+    return out
+
+
 def _payload(args, mapping: dict) -> dict:
     out = {}
     for arg, field in mapping.items():
@@ -101,8 +116,13 @@ def _payload(args, mapping: dict) -> dict:
         if v is not None:
             out[field] = v
     if getattr(args, "json_payload", None):
-        extra = json.load(sys.stdin) if args.json_payload == "-" else json.load(open(args.json_payload))
-        out = {**extra, **out}
+        try:
+            extra = json.load(sys.stdin) if args.json_payload == "-" else json.load(open(args.json_payload))
+        except ValueError as e:
+            raise SystemExit(f"neon: --json: not valid JSON ({e})") from None
+        if not isinstance(extra, dict):
+            raise SystemExit("neon: --json must be a JSON object")
+        out = {**_canonical(extra, mapping), **out}
     return out
 
 
@@ -199,7 +219,8 @@ def build_parser() -> argparse.ArgumentParser:
         tp.add_argument("--fixed-in", help="what resolved it: commit SHA, PR URL, ...")
         tp.add_argument("--resolution", help="one-line user-facing resolution note")
         tp.add_argument("--json", dest="json_payload", metavar="FILE",
-                        help="read the full payload as JSON from FILE or '-' (flags override)")
+                        help="read the full payload as JSON from FILE or '-' (flags override); keys are API"
+                        " field names (target_release, ai_rationale, raw_feedback...) or these flag names")
     t.add_parser("show").add_argument("key")
     cl = t.add_parser("claim", help="atomically take an open, unassigned ticket: status in_progress +"
                                     " assignee; fails (HTTP 409) if someone else holds it or it isn't open")

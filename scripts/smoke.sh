@@ -91,4 +91,7 @@ step probe;         python3 -m neon.health --url "$NEON_URL" >/dev/null
 step metrics-auth;  [[ $(curl -s -o /dev/null -w '%{http_code}' "$NEON_URL/metrics") == 401 ]]
 step metrics;       curl -fsS -H "Authorization: Bearer $NEON_METRICS_TOKEN" "$NEON_URL/metrics" | grep -q 'neon_tickets{project="smoke"'
 step webhook-metrics; curl -fsS -H "Authorization: Bearer $NEON_METRICS_TOKEN" "$NEON_URL/metrics" | grep -q 'neon_webhooks_total{result="delivered"} 3'   # P1 create, ship, reship
+step unknown-field; { neon ticket update SMK-1 --json - <<<'{"urgancy":"P0"}' 2>&1 || true; } | grep -q "HTTP 400: unknown field: 'urgancy' (did you mean 'urgency'?)"
+step json-aliases;  echo '{"title":"Aliased","type":"performance","urgency":"P3","release":"backlog","rationale":"r"}' \
+                      | neon ticket create --json - | grep -q '"ai_rationale": "r"'
 echo "smoke OK"

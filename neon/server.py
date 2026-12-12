@@ -191,7 +191,7 @@ class Handler(BaseHTTPRequestHandler):
             allowed = any(p.match(path) for _, p, _ in ROUTES)
             self._send(405 if allowed else 404, {"error": "method not allowed" if allowed else "not found"})
         except NeonError as e:
-            self._send(e.status, {"error": str(e)})
+            self._send(e.status, {"error": str(e), **e.details})
         except Exception:  # noqa: BLE001
             log.exception("unhandled error on %s %s", method, self.path)
             self._send(500, {"error": "internal server error"})
@@ -441,7 +441,9 @@ class Handler(BaseHTTPRequestHandler):
 
     @route("POST", f"/api/v1/tickets/{SEG}/comments")
     def ticket_comment(self, key):
-        self._send(201, self.store.add_comment(key, self._json_body().get("body"), self.actor))
+        body = self._json_body()
+        store_mod.check_fields(body, store_mod.COMMENT_FIELDS, ("body",))
+        self._send(201, self.store.add_comment(key, body["body"], self.actor))
 
     @route("POST", f"/api/v1/tickets/{SEG}/links")
     def ticket_link(self, key):
@@ -475,11 +477,13 @@ class Handler(BaseHTTPRequestHandler):
     @route("POST", f"/api/v1/tokens/{SEG}/revoke")
     def token_revoke(self, name):
         self._require_admin()
+        store_mod.check_fields(self._json_body(), ())  # NEON-66: no fields; anything sent is a mistake
         self._send(200, self.store.revoke_token(name, self.actor))
 
     @route("POST", f"/api/v1/tokens/{SEG}/rotate")
     def token_rotate(self, name):
         self._require_admin()
+        store_mod.check_fields(self._json_body(), ())
         self._send(200, self.store.rotate_token(name, self.actor))
 
 
