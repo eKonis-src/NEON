@@ -85,6 +85,38 @@ class Client:
         return json.loads(raw) if "json" in ctype else raw
 
 
+def public_base(c: Client) -> str:
+    """NEON-84: the address other people use. On the server (or through an SSH tunnel) that is the
+    server's NEON_PUBLIC_URL, from /version; a remote client's own URL already is that."""
+    base = c.url
+    if is_loopback_host(urllib.parse.urlsplit(c.url).hostname):
+        try:
+            base = (c.request("GET", "/version").get("public_url") or base).rstrip("/")
+        except (SystemExit, AttributeError, ValueError):
+            pass
+    return base
+
+
+DEFAULT_REPO_URL = "https://github.com/eKonis-src/NEON.git"
+
+
+def setup_instructions(c: Client, name: str) -> dict:
+    """NEON-85: a one-line client setup command for a new collaborator. The token is not in it: the
+    installer reads it from stdin (hidden prompt), so it never lands in shell history."""
+    url = public_base(c)
+    repo = os.environ.get("NEON_REPO_URL") or DEFAULT_REPO_URL
+    out = {
+        "setup_command": f"git clone --depth 1 {repo} neon-client && neon-client/scripts/install.sh --client"
+                         f" --url {url} --token-file -",
+        "setup_note": f"Send {name} the token separately (password manager or direct message; it is shown"
+                      " only once) and this command; they paste the token when it asks.",
+    }
+    if is_loopback_host(urllib.parse.urlsplit(url).hostname):
+        out["setup_note"] += (" The URL is loopback: set NEON_PUBLIC_URL on the server"
+                              " (install.sh --public-url) or replace it with the address they reach NEON at.")
+    return out
+
+
 def _q(s: str) -> str:
     return urllib.parse.quote(s, safe="")
 
@@ -283,7 +315,8 @@ def build_parser() -> argparse.ArgumentParser:
     tk = sub.add_parser("token", help="per-actor API tokens (needs the admin token)").add_subparsers(
         dest="action", required=True)
     _fmt(tk.add_parser("list"))
-    for name, hlp in (("create", "create a token; the secret is printed only once"),
+    for name, hlp in (("create", "create a token; the secret is printed only once, with a one-line client"
+                                 " setup command for that person (the token is not in it)"),
                       ("revoke", "revoke a token (it stops working; the row is kept)"),
                       ("rotate", "issue a new secret; the old one stops working")):
         tk.add_parser(name, help=hlp).add_argument("name")
@@ -327,14 +360,7 @@ def run(argv=None) -> object:
             raise SystemExit(f"neon: cannot reach {c.url} ({e.reason})") from None
     if cmd == "ui":
         query = {} if args.no_token or not token else {"token": token}
-        base = c.url
-        if is_loopback_host(urllib.parse.urlsplit(c.url).hostname):
-            # NEON-84: on the server (or through an SSH tunnel) print the address other people use,
-            # NEON_PUBLIC_URL as reported by the server. A remote client's own URL already is that.
-            try:
-                base = (c.request("GET", "/version").get("public_url") or base).rstrip("/")
-            except (SystemExit, AttributeError, ValueError):
-                pass
+        base = public_base(c)
         link = f"{base}/#/{_q(project) + '/dashboard' if project else ''}"
         link += ("?" + urllib.parse.urlencode(query)) if query else ""
         if args.open:
@@ -430,8 +456,12 @@ def run(argv=None) -> object:
         if action == "list":
             return c.request("GET", "/api/v1/tokens")
         if action == "create":
-            return c.request("POST", "/api/v1/tokens", {"name": args.name})
-        return c.request("POST", f"/api/v1/tokens/{_q(args.name)}/{action}", {})
+            out = c.request("POST", "/api/v1/tokens", {"name": args.name})
+        else:
+            out = c.request("POST", f"/api/v1/tokens/{_q(args.name)}/{action}", {})
+        if action in ("create", "rotate") and isinstance(out, dict) and out.get("token"):
+            out.update(setup_instructions(c, args.name))
+        return out
     if cmd == "patchnotes":
         if args.draft and not args.version:
             raise SystemExit("neon: patchnotes --draft requires --version")

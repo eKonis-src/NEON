@@ -37,7 +37,7 @@ def parse_flag(raw: str | None) -> bool:
     return (raw or "").strip().lower() in TRUTHY
 
 
-def parse_public_url(raw: str | None, allow_insecure_http: bool = False) -> str | None:
+def parse_public_url(raw: str | None, allow_insecure_http: bool = False, name: str = "NEON_PUBLIC_URL") -> str | None:
     """NEON-84: NEON_PUBLIC_URL, the address people and agents use to reach this server, e.g.
     https://neon.example.com (a reverse proxy with TLS, or Tailscale HTTPS). Used for printed links.
     https is required unless the host is loopback (an SSH tunnel) or NEON_ALLOW_INSECURE_HTTP is set.
@@ -47,17 +47,17 @@ def parse_public_url(raw: str | None, allow_insecure_http: bool = False) -> str 
         return None
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        raise ValueError(f"NEON_PUBLIC_URL: not an http(s) URL: {url!r}")
+        raise ValueError(f"{name}: not an http(s) URL: {url!r}")
     if parsed.username is not None or parsed.password is not None:
-        raise ValueError("NEON_PUBLIC_URL must not contain credentials")
+        raise ValueError(f"{name} must not contain credentials")
     if parsed.path not in ("", "/") or parsed.params or parsed.query or parsed.fragment:
-        raise ValueError(f"NEON_PUBLIC_URL must be scheme://host[:port] only, NEON is served at / (got {url!r})")
+        raise ValueError(f"{name} must be scheme://host[:port] only, NEON is served at / (got {url!r})")
     try:
         parsed.port  # noqa: B018 - raises on a bad port
     except ValueError:
-        raise ValueError(f"NEON_PUBLIC_URL: bad port in {url!r}") from None
+        raise ValueError(f"{name}: bad port in {url!r}") from None
     if parsed.scheme == "http" and not is_loopback_host(parsed.hostname) and not allow_insecure_http:
-        raise ValueError(f"NEON_PUBLIC_URL must use https:// (got {url!r}): tokens would travel in clear text."
+        raise ValueError(f"{name} must use https:// (got {url!r}): tokens would travel in clear text."
                          " Put NEON behind a TLS reverse proxy or Tailscale HTTPS, or set"
                          " NEON_ALLOW_INSECURE_HTTP=1 to force it")
     return f"{parsed.scheme}://{parsed.netloc.lower()}"

@@ -83,6 +83,11 @@ step token-create;  BOT=$(neon token create smoke-bot | python3 -c 'import json,
 step token-actor;   NEON_TOKEN=$BOT neon ticket comment SMK-1 "via token" >/dev/null
                     neon ticket history SMK-1 | grep -q '"actor": "smoke-bot (via smoke)"'
 step token-403;     { NEON_TOKEN=$BOT neon token list 2>&1 || true; } | grep -q 'HTTP 403'
+step setup-cmd;     neon token create smoke-laptop | grep -q '"setup_command": "git clone .*install.sh --client --url http://localhost:'"$NEON_PORT"' --token-file -"'
+step client-install; LAPTOP=$(neon token rotate smoke-laptop | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+                    echo "$LAPTOP" | env -i HOME="$WORK/laptop" PATH=/usr/bin:/bin "$ROOT/scripts/install.sh" --client --url "$NEON_URL" --token-file - --project smoke | grep -q 'neon summary: ok'
+                    env -i HOME="$WORK/laptop" PATH=/usr/bin:/bin "$WORK/laptop/.local/bin/neon" ticket comment SMK-1 "from the laptop" >/dev/null
+                    neon ticket history SMK-1 | grep -q '"actor": "smoke-laptop"'
 step token-revoke;  neon token revoke smoke-bot | grep -q '"active": false'
                     { NEON_TOKEN=$BOT neon summary 2>&1 || true; } | grep -q 'HTTP 401'
 step backup;        python3 -m neon.backup run | grep -q sha256
