@@ -86,9 +86,15 @@ def check_invariants(store: Store) -> list[str]:
     for r in q("SELECT version, status, released_at FROM releases"
                " WHERE (status='released') <> (released_at IS NOT NULL)"):
         bad.append(f"I6 released iff released_at: {tuple(r)}")
-    for r in q("SELECT t.key, t.report_count, COUNT(e.id) FROM tickets t LEFT JOIN events e"
-               " ON e.ticket_id=t.id AND e.kind='report' GROUP BY t.id HAVING t.report_count <> 1 + COUNT(e.id)"):
-        bad.append(f"I7 report_count = 1 + report events: {tuple(r)}")
+    # NEON-34: tickets closed as duplicates (transitively) count towards the ticket they duplicate
+    for r in q("WITH RECURSIVE sub(root, id) AS (SELECT id, id FROM tickets UNION"
+               " SELECT sub.root, l.src_ticket_id FROM ticket_links l JOIN sub ON l.dst_ticket_id=sub.id"
+               " JOIN tickets d ON d.id=l.src_ticket_id WHERE l.kind='duplicate_of' AND d.status='duplicate')"
+               " SELECT t.key, t.report_count, COUNT(*) AS merged,"
+               " (SELECT COUNT(*) FROM events e WHERE e.kind='report' AND e.ticket_id IN"
+               "  (SELECT id FROM sub s2 WHERE s2.root=t.id)) AS reports"
+               " FROM tickets t JOIN sub ON sub.root=t.id GROUP BY t.id HAVING t.report_count <> merged + reports"):
+        bad.append(f"I7 report_count = merged tickets + their report events: {tuple(r)}")
     for r in q("SELECT t.key FROM tickets t WHERE NOT EXISTS"
                " (SELECT 1 FROM events e WHERE e.ticket_id=t.id AND e.kind='ticket_created')"):
         bad.append(f"I8 ticket without ticket_created event: {r[0]}")

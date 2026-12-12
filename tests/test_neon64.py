@@ -34,6 +34,7 @@ BODIES = {
     "ticket_update": {"title": "t", "description": "d", "comment": "c", "add_tags": ["x"], "assignee": "a",
                       "component": "c", "resolution_note": "n", "fixed_in": "f"},
     "ticket_claim": {"assignee": "a", "comment": "c"},
+    "ticket_unclaim": {"comment": "c", "force": True},
     "ticket_comment": {"body": "hello"},
     "ticket_link": {"to": "APP-2", "kind": "relates"},
     "ticket_unlink": {"to": "APP-2", "kind": "relates"},
