@@ -16,7 +16,8 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterator
 
-from . import db
+from . import __version__, db
+from . import brief as brief_mod
 
 log = logging.getLogger("neon.store")
 
@@ -333,6 +334,15 @@ def _triage_policy(value) -> dict:
     return {f: _triage_rule(f, v) for f, v in value.items()}
 
 
+COMPLETION_STATUSES = ("in_review", "done")
+
+
+def _completion_status(value) -> str:
+    if value not in COMPLETION_STATUSES:
+        raise Invalid(f"'completion_status' must be one of: {', '.join(COMPLETION_STATUSES)} (got {json.dumps(value)})")
+    return value
+
+
 # key -> (default, normalise(value) -> stored value, description). A dict default is merged with the
 # stored value key by key, so a project can override one field of triage_policy only.
 SETTINGS: dict[str, tuple[Any, Callable[[Any], Any], str]] = {
@@ -342,6 +352,12 @@ SETTINGS: dict[str, tuple[Any, Callable[[Any], Any], str]] = {
         "per triage field (type, urgency, target_release): 'auto' (apply the AI's value), 'suggest' (always"
         " queue for human review) or {auto_apply_min_confidence: N} (review when the ticket's confidence is"
         " below N). Tickets filed by AI triage that the policy does not let through get needs_review=true.",
+    ),
+    "completion_status": (
+        "in_review",
+        _completion_status,
+        "status a coding agent sets on its ticket when its pull request is open: 'in_review' (a human"
+        " merges and closes) or 'done'. Used by `neon ticket brief` and the neon-work skill (NEON-86/87).",
     ),
 }
 
@@ -994,6 +1010,22 @@ class Store:
             )
         ]
         return ticket
+
+    def ticket_brief(self, key: str, *, completion_status: str | None = None, fmt: str = "md") -> dict | str:
+        """Self-contained agent task for one ticket (NEON-87). The completion status comes from the
+        project's `completion_status` setting unless `completion_status` overrides it."""
+        if fmt not in ("md", "json"):
+            raise Invalid("'format' must be md or json")
+        ticket = self.get_ticket(key)
+        project = self.get_project(ticket["project"])
+        if completion_status:
+            status, source = _completion_status(completion_status), "override"
+        else:
+            status, source = project["settings"]["completion_status"], "project"
+        b = brief_mod.build(ticket, project, completion_status=status, completion_source=source,
+                            version=__version__)
+        md = brief_mod.markdown(b)
+        return {**b, "markdown": md} if fmt == "json" else md
 
     def update_ticket(self, key: str, payload: dict, actor: str | None = None, *,
                       if_match: set[int] | None = None,

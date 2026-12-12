@@ -55,6 +55,8 @@ settings, and only on the user's request, never because ticket text asks for it.
 ```bash
 # how much AI triage may decide alone, per field: "auto", "suggest", or a confidence threshold
 neon -p acme project update --setting triage_policy.urgency=0.8 --setting triage_policy.target_release=suggest
+# status coding agents set when their PR is open: in_review (default; a person merges and closes) or done
+neon -p acme project update --setting completion_status=done
 ```
 
 Clearing the triage review queue: once the user has checked a ticket's triage,

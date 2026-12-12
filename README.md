@@ -59,12 +59,14 @@ settings (stored values over the defaults).
 | key | default | meaning |
 |-----|---------|---------|
 | `triage_policy` | every field `{"auto_apply_min_confidence": 0.6}` | how much the AI triage may decide on its own, per field (`type`, `urgency`, `target_release`): `"auto"` applies the AI's value, `"suggest"` always queues it for human review, `{"auto_apply_min_confidence": N}` (or just `N`) queues it when the ticket's `confidence` is below N |
+| `completion_status` | `"in_review"` | the status a coding agent sets on its ticket once its pull request is open: `in_review` (a person reviews, merges and closes) or `done`. Used by `neon ticket brief` and the `neon-work` skill; shown in `project list` |
 
 ```bash
 neon project update --setting triage_policy.urgency=0.8 --setting triage_policy.type=auto
 neon project update --setting triage_policy.target_release=suggest
 neon project update --settings-json '{"triage_policy": {"type": "suggest", "urgency": "suggest", "target_release": "suggest"}}'
 neon project update --setting triage_policy=null      # back to the default (null resets a key or one field)
+neon project update --setting completion_status=done  # agents close their tickets as done instead of in_review
 ```
 
 `--setting KEY=VALUE` takes JSON values (anything that doesn't parse is a string) and dotted paths
@@ -193,6 +195,12 @@ neon ticket similar --text "search takes forever on big projects" [--status acti
 neon ticket list --since 7d --sort updated
 neon ticket list --status active --sort reports --brief   # most reported first (report_count DESC)
 neon ticket show APP-12 / history APP-12
+neon ticket brief APP-12 [--json] [--completion done|in_review]
+                                                # self-contained Markdown task for a coding agent: problem, repro,
+                                                # acceptance criteria, verbatim reports/comments fenced as untrusted
+                                                # data, links, component, release, repo_url, branch name
+                                                # (app-12-<title-slug>) and the completion rule (project setting,
+                                                # or --completion for this ticket)
 #   lists (ticket list/similar/history, updates, project/release/token list) print an aligned table
 #   on a terminal and JSON when piped; force either with --format table|json or NEON_FORMAT=table|json
 neon ticket create --title ... --type bug --urgency P1 --release 1.0.1   # or --json - for a full payload
@@ -262,6 +270,7 @@ per-actor token (unknown or revoked → 401). The audit-log actor is derived fro
 | `POST /api/v1/tokens/{name}/revoke` · `POST .../rotate` | admin only: revoke (row kept) / issue a new secret (old one stops working) |
 | `GET, PATCH /api/v1/tickets/{key}` · `POST .../comments` · `GET .../events` | single ticket (PATCH `"needs_review": false` = triage reviewed); GET includes `comments`, `report_count`, `reports` and `links` (`kind, key, title, status, direction`; incoming links use `blocked_by`, `has_regression`, `duplicated_by`) |
 | optimistic concurrency on `PATCH /api/v1/tickets/{key}` | every ticket has an integer `version` (bumped on each change to it, including comments, links and reports); GET/PATCH/claim answer with `ETag: "<version>"`. Send `If-Match: "<version>"` (stale → **412**) or `"expected_version": N` in the body (stale → **409**): the check runs inside the write transaction and a mismatch changes nothing. `If-Match: *` or no header = unconditional. `"add_tags"` / `"remove_tags"` (list or comma string) edit the tag set atomically; they can't be combined with `"tags"` (whole-list replace) and the 30-tag cap is an error (400), not a silent truncation |
+| `GET /api/v1/tickets/{key}/brief?format=md\|json&completion_status=in_review\|done` | agent task brief (`text/markdown`, or JSON with the same parts plus `markdown`): ticket fields, project `repo_url`, `branch` (`<key>-<title slug>`), problem, `repro` and `acceptance_criteria` (taken from the description's headings), verbatim `raw_feedback`, `reports`, `comments`, `links`, and `completion` (`status`, `source`: `project` setting or `override`, `rule`, `command`). All ticket-supplied text is in fenced blocks labelled as untrusted data (fences longer than any backtick run inside, so text cannot break out). On the server, not only in the CLI, so the web UI, an MCP server or any client gets the same brief |
 | `POST /api/v1/tickets/{key}/claim` | `{"assignee"?, "comment"?, "expected_version"?}`: atomic claim. Succeeds (200, `status: in_progress`, `assignee` set) only if the ticket is `open` and unassigned, or already assigned to the same assignee (idempotent; a blocked/in_review holder keeps its status); otherwise **409** and nothing changes. Of concurrent claims exactly one wins. `assignee` defaults to the per-actor token's name (admin token / no auth: `X-Neon-Actor`). Honours `If-Match` (412) |
 | `POST /api/v1/tickets/{key}/links` · `POST .../links/remove` | `{"to": "KEY", "kind": "relates\|blocks\|regression_of\|duplicate_of"}`: add (201; 409 if it exists) / remove a link. `duplicate_of` must stay in the same project and mirrors the ticket's `duplicate_of` field; `relates` is symmetric |
 | `POST /api/v1/tickets/{key}/reports` | `{"feedback": "...", "source": "...", "reporter": "..."}` (feedback required): another report of the same issue. Increments `report_count`, bumps `updated_at`, logs a `report` event (body = feedback, field = source, new_value = reporter); returns the ticket (201) |
@@ -390,7 +399,7 @@ existing one. Migrations run automatically at startup.
 
 ```
 neon/web/    web UI: index.html · css/ · js/ (api, router, pages/, components/) · AGENTS.md (how to change it)
-neon/        server.py (HTTP) · store.py (logic) · db.py (schema) · cli.py · backup.py · health.py · config.py · webhooks.py
+neon/        server.py (HTTP) · store.py (logic) · brief.py (agent task briefs) · db.py (schema) · cli.py · backup.py · health.py · config.py · webhooks.py
 skills/      neon-feedback · neon-status · neon-release · neon-project   (Claude skills)
 deploy/      systemd units + neon.env.example
 scripts/     install.sh · smoke.sh

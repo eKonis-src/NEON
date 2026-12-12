@@ -429,6 +429,15 @@ class Handler(BaseHTTPRequestHandler):
         ticket = self.store.get_ticket(key)
         self._send(200, ticket, headers={"ETag": etag(ticket)})
 
+    @route("GET", f"/api/v1/tickets/{SEG}/brief")
+    def ticket_brief(self, key):
+        fmt = self.query.get("format", "md")
+        out = self.store.ticket_brief(key, completion_status=self.query.get("completion_status"), fmt=fmt)
+        if fmt == "json":
+            self._send(200, out)
+        else:
+            self._send(200, out, "text/markdown; charset=utf-8")
+
     @route("PATCH", f"/api/v1/tickets/{SEG}")
     def ticket_update(self, key):
         self._conditional(self.store.update_ticket, key, self._json_body(), self.actor)
