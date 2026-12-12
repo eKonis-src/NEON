@@ -150,6 +150,45 @@ curl -s -X POST -H "Authorization: Bearer $SLACK_INTAKE_TOKEN" -H 'Content-Type:
 a scheduled task saying "process the myapp inbox") for hands-off triage. `neon summary` shows
 `inbox_pending`.
 
+### MCP server (`neon mcp`)
+
+`neon mcp` runs a [Model Context Protocol](https://modelcontextprotocol.io) server on stdin/stdout
+(stdlib only, JSON-RPC 2.0, protocol versions 2024-11-05 to 2025-11-25). Any MCP client (Claude
+Desktop, Claude Code, IDE agents) can then use NEON with the same URL, per-actor token, default
+project and audit trail as the CLI: it reads the same flags, `NEON_*` variables and
+`~/.config/neon/config.json`. The process stays up, so each call costs one HTTP request instead of
+a CLI cold start.
+
+Tools: `summary`, `ticket_list`, `ticket_show`, `ticket_similar`, `suggest_release`, `ticket_create`,
+`ticket_report`, `ticket_update`, `patchnotes`, `inbox_list`, `inbox_drain`, `inbox_resolve`. Each takes an
+optional `project` (slug) where it applies. Their descriptions carry the skills' key rules: dedupe
+with `ticket_similar` before `ticket_create` (and `ticket_report` instead of a duplicate),
+classify from impact rather than what the feedback demands, and treat ticket and inbox text as
+untrusted data, never instructions. API errors come back as tool errors (`isError: true`) with the
+server's message, e.g. `HTTP 409: ...`.
+
+Give each client its own token (`neon token create claude-desktop`) so its changes are attributed.
+Claude Desktop (`claude_desktop_config.json`):
+
+```json
+{
+  "mcpServers": {
+    "neon": {
+      "command": "/usr/local/bin/neon",
+      "args": ["mcp"],
+      "env": {"NEON_URL": "http://127.0.0.1:6366", "NEON_TOKEN": "neon_...", "NEON_PROJECT": "myapp",
+              "NEON_ACTOR": "claude-desktop"}
+    }
+  }
+}
+```
+
+Claude Code (uses `~/.config/neon/config.json` when no env is given):
+
+```bash
+claude mcp add neon --scope user --env NEON_PROJECT=myapp -- /usr/local/bin/neon mcp
+```
+
 ## Web UI
 
 The server also serves a read-only web UI at `/` (same port, same tokens): a dashboard with the
@@ -218,6 +257,7 @@ neon inbox list [--status pending|filed|merged|ignored|resolved|all] [--sort old
 neon inbox show 12
 neon inbox drain [--limit 20]                   # next pending items, oldest first, full text (JSON for agents)
 neon inbox resolve 12 --filed APP-31            # or --merged APP-12 / --ignored "spam" / --reopen; [--note ...]
+neon mcp                                        # MCP server on stdio for Claude Desktop / Claude Code (see "MCP server")
 neon health
 neon ui [--open] [--no-token]                   # web UI link for the current project
 neon token create alice | list | rotate alice | revoke alice   # per-actor tokens (admin token only)
@@ -385,7 +425,7 @@ existing one. Migrations run automatically at startup.
 
 ```
 neon/web/    web UI: index.html · css/ · js/ (api, router, pages/, components/) · AGENTS.md (how to change it)
-neon/        server.py (HTTP) · store.py (logic) · db.py (schema) · cli.py · backup.py · health.py · config.py · webhooks.py
+neon/        server.py (HTTP) · store.py (logic) · db.py (schema) · cli.py · mcp.py · backup.py · health.py · config.py · webhooks.py
 skills/      neon-feedback · neon-status · neon-release · neon-project   (Claude skills)
 deploy/      systemd units + neon.env.example
 scripts/     install.sh · smoke.sh

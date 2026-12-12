@@ -85,6 +85,11 @@ step inbox-drain;   IID=$(neon inbox drain | python3 -c 'import json,sys; d=json
 step inbox-resolve; neon inbox resolve "$IID" --merged SMK-1 | grep -q '"resolution": "merged → SMK-1"'
                     { neon inbox resolve "$IID" --ignored spam 2>&1 || true; } | grep -q 'HTTP 409'
                     neon inbox list --status all --format table | grep -q 'merged → SMK-1'
+step mcp;           printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}' \
+                      '{"jsonrpc":"2.0","method":"notifications/initialized"}' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+                      '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"ticket_show","arguments":{"key":"SMK-1"}}}' \
+                      | neon mcp > "$WORK/mcp.out"
+                    [[ $(wc -l < "$WORK/mcp.out") == 3 ]] && grep -q '"inbox_drain"' "$WORK/mcp.out" && grep -q 'Crash on save' "$WORK/mcp.out"
 step token-create;  BOT=$(neon token create smoke-bot | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
 step token-actor;   NEON_TOKEN=$BOT neon ticket comment SMK-1 "via token" >/dev/null
                     neon ticket history SMK-1 | grep -q '"actor": "smoke-bot (via smoke)"'
