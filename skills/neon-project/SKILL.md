@@ -104,8 +104,11 @@ itself, and must not form a cycle (A dup of B while B is dup of A, or longer cha
 NEON answers 400 and nothing changes. Keys are case-insensitive (`acme-12` → `ACME-12`). Point
 duplicates at the surviving ticket rather than at another duplicate. The surviving ticket
 automatically gets a `duplicate_linked` event ("ACME-13 marked as duplicate of this ticket") in
-its history; still comment on it with any new information from the duplicate. To undo, reopen
-and clear in one command: `neon ticket update ACME-13 --status open --duplicate-of ""`.
+its history, and the duplicate's reports are merged into it: its `report_count` grows by the
+duplicate's count, and the duplicate's original report and `ticket report`s appear in its
+`reports` (marked `merged_from`) and `affected_reporters`. Still comment on it with any new
+information from the duplicate. To undo, reopen and clear in one command:
+`neon ticket update ACME-13 --status open --duplicate-of ""`; the reports move back.
 
 ## Links between tickets
 

@@ -176,6 +176,7 @@ neon ticket update APP-12 --status in_review --expect-version 7    # alias --if-
 neon ticket link APP-12 APP-15 --kind blocks    # kinds: relates, blocks, regression_of, duplicate_of
 neon ticket unlink APP-12 APP-15 --kind blocks  # links show up in `ticket show` (both directions)
 neon ticket report APP-12 --feedback "<verbatim>" --source email --reporter bob   # duplicate report: report_count+1
+neon ticket update APP-15 --status duplicate --duplicate-of APP-12   # merges APP-15's reports into APP-12 (reopen to undo)
                                                 # --feedback - reads the feedback from stdin
 neon updates --since 24h                        # audit-log activity feed, one line per event on a terminal
 neon updates --after-event 1234                 # events after id 1234, oldest first (gap-free polling cursor)
@@ -226,11 +227,11 @@ per-actor token (unknown or revoked → 401). The audit-log actor is derived fro
 | `GET /api/v1/projects/{slug}/tickets/similar?text=&status=active\|closed\|all&limit=5` | dedupe: tickets most similar to free text (any significant term may match; stopwords and 1–2 char words dropped), ranked by bm25. Each: `key, title, status, urgency, type, target_release, score` (0..1, relative to the best hit) and `matched_terms`. `limit` 1–50; empty `text` → 400 |
 | `GET, POST /api/v1/tokens` | admin token only (else 403): list per-actor tokens (no secrets) / create `{"name"}` → 201 `{name, token, created_at}`; the token is shown only once |
 | `POST /api/v1/tokens/{name}/revoke` · `POST .../rotate` | admin only: revoke (row kept) / issue a new secret (old one stops working) |
-| `GET, PATCH /api/v1/tickets/{key}` · `POST .../comments` · `GET .../events` | single ticket; GET includes `comments`, `report_count`, `reports` and `links` (`kind, key, title, status, direction`; incoming links use `blocked_by`, `has_regression`, `duplicated_by`) |
+| `GET, PATCH /api/v1/tickets/{key}` · `POST .../comments` · `GET .../events` | single ticket; GET includes `comments`, `report_count`, `reports`, `affected_reporters` and `links` (`kind, key, title, status, direction`; incoming links use `blocked_by`, `has_regression`, `duplicated_by`). Tickets closed as `duplicate` of this one (transitively) are merged into it: their reports appear in `reports` with `merged_from: KEY`, each one's own original report as an entry with `original: true`, and they count in `report_count`; `affected_reporters` = distinct reporters of the ticket and of every report (see *Duplicates*) |
 | optimistic concurrency on `PATCH /api/v1/tickets/{key}` | every ticket has an integer `version` (bumped on each change to it, including comments, links and reports); GET/PATCH/claim answer with `ETag: "<version>"`. Send `If-Match: "<version>"` (stale → **412**) or `"expected_version": N` in the body (stale → **409**): the check runs inside the write transaction and a mismatch changes nothing. `If-Match: *` or no header = unconditional. `"add_tags"` / `"remove_tags"` (list or comma string) edit the tag set atomically; they can't be combined with `"tags"` (whole-list replace) and the 30-tag cap is an error (400), not a silent truncation |
 | `POST /api/v1/tickets/{key}/claim` | `{"assignee"?, "comment"?, "expected_version"?}`: atomic claim. Succeeds (200, `status: in_progress`, `assignee` set) only if the ticket is `open` and unassigned, or already assigned to the same assignee (idempotent; a blocked/in_review holder keeps its status); otherwise **409** and nothing changes. Of concurrent claims exactly one wins. `assignee` defaults to the per-actor token's name (admin token / no auth: `X-Neon-Actor`). Honours `If-Match` (412) |
 | `POST /api/v1/tickets/{key}/links` · `POST .../links/remove` | `{"to": "KEY", "kind": "relates\|blocks\|regression_of\|duplicate_of"}`: add (201; 409 if it exists) / remove a link. `duplicate_of` must stay in the same project and mirrors the ticket's `duplicate_of` field; `relates` is symmetric |
-| `POST /api/v1/tickets/{key}/reports` | `{"feedback": "...", "source": "...", "reporter": "..."}` (feedback required): another report of the same issue. Increments `report_count`, bumps `updated_at`, logs a `report` event (body = feedback, field = source, new_value = reporter); returns the ticket (201) |
+| `POST /api/v1/tickets/{key}/reports` | `{"feedback": "...", "source": "...", "reporter": "..."}` (feedback required): another report of the same issue. Increments `report_count`, bumps `updated_at`, logs a `report` event (body = feedback, field = source, new_value = reporter); returns the ticket (201). On a ticket closed as a duplicate the report also counts towards the ticket it duplicates, and `warnings` says so |
 
 Ticket writes (create, update, comment) return the ticket plus a `warnings` list (always present, possibly
 empty) of non-blocking hints: a `done` ticket without `target_release` (or with `backlog`) won't appear in
@@ -238,6 +239,17 @@ any versioned patch notes, and a `done` ticket should record `fixed_in`. Tickets
 `fixed_in` (commit SHA, PR URL…, max 500 chars) and `resolution_note` (user-facing, max 5000 chars).
 
 Nothing is ever deleted through the API. Tickets are closed as `done`, `wontfix` or `duplicate`.
+
+### Duplicates
+
+Closing a ticket as `duplicate` (`--status duplicate --duplicate-of X`, or creating it that way)
+merges its reports into `X`: `X.report_count` grows by the duplicate's own `report_count` (its original
+report plus every `ticket report` on it), its reports and reporters show up in `X`'s `reports` and
+`affected_reporters`, and `X` logs a `ticket_updated` event on `report_count`. This is transitive
+(a duplicate of a duplicate counts on every ticket up the chain) and reversible: reopening the
+duplicate, or pointing `duplicate_of` elsewhere, moves its reports back (or on to the new target).
+Report events are never rewritten; the duplicate keeps its own count and history. A `duplicate_of`
+link alone (ticket still open) or closing as `wontfix` does not merge.
 
 ### Polling for changes
 

@@ -504,6 +504,65 @@ class Store:
         if target is not None:
             self._insert_link(conn, src, target, "duplicate_of", actor, ts)
 
+    # NEON-34: a ticket closed as a duplicate hands its reports to the ticket it duplicates. The
+    # report events stay on the ticket they were filed on (the audit log is append-only); totals and
+    # report lists are computed over the "merged subtree": the ticket plus every ticket closed as a
+    # duplicate of it, recursively. Reverting the duplicate (reopen, or point it elsewhere) undoes it.
+    _SUBTREE_CTE = ("WITH RECURSIVE sub(id) AS (SELECT ? UNION SELECT l.src_ticket_id FROM ticket_links l"
+                    " JOIN sub ON l.dst_ticket_id=sub.id JOIN tickets d ON d.id=l.src_ticket_id"
+                    " WHERE l.kind='duplicate_of' AND d.status='duplicate') ")
+
+    def _merged_subtree(self, conn, ticket_id: int) -> list[int]:
+        """`ticket_id` plus the ids of every ticket merged into it (closed as duplicate, transitively)."""
+        return [r[0] for r in conn.execute(self._SUBTREE_CTE + "SELECT id FROM sub", (ticket_id,))]
+
+    @staticmethod
+    def _report_chain(conn, ticket_id: int) -> list[int]:
+        """`ticket_id`, then each ticket its reports count towards: up the duplicate_of chain while
+        the ticket is closed as a duplicate."""
+        chain, cur = [ticket_id], ticket_id
+        while True:
+            row = conn.execute(
+                "SELECT l.dst_ticket_id FROM tickets t JOIN ticket_links l ON l.src_ticket_id=t.id"
+                " AND l.kind='duplicate_of' WHERE t.id=? AND t.status='duplicate'", (cur,)).fetchone()
+            if row is None or row[0] in chain:
+                return chain
+            cur = row[0]
+            chain.append(cur)
+
+    def _recount(self, conn, ticket_ids, actor: str | None, reason: Callable[[int], str | None]):
+        """Recompute report_count (merged tickets + report events of the merged subtree) for each
+        ticket; on a change bump updated_at and, when `reason(id)` gives one, log it."""
+        for tid in dict.fromkeys(ticket_ids):
+            n = conn.execute(self._SUBTREE_CTE + "SELECT (SELECT COUNT(*) FROM sub) + (SELECT COUNT(*) FROM events"
+                             " WHERE kind='report' AND ticket_id IN (SELECT id FROM sub))", (tid,)).fetchone()[0]
+            row = conn.execute("SELECT project_id, report_count FROM tickets WHERE id=?", (tid,)).fetchone()
+            if row["report_count"] == n:
+                continue
+            conn.execute("UPDATE tickets SET report_count=?, updated_at=? WHERE id=?", (n, self._now(), tid))
+            body = reason(tid)
+            if body:
+                self._event(conn, row["project_id"], "ticket_updated", actor, ticket_id=tid, field="report_count",
+                            old=row["report_count"], new=n, body=body)
+
+    def _remerge(self, conn, src, before: list[int], actor: str | None):
+        """After `src` changed status or duplicate_of: move its reports to its new canonical ticket(s)
+        and back off the old one(s), given the report chain from before the change."""
+        after = self._report_chain(conn, src["id"])
+        if after == before:
+            return
+        gone, came = set(before[1:]) - set(after), set(after[1:]) - set(before)
+        key = src["key"]
+
+        def reason(tid):
+            if tid in came:
+                return f"{key} merged as a duplicate: its reports now count here"
+            if tid in gone:
+                return f"{key} is no longer a duplicate here: its reports moved back"
+            return None
+
+        self._recount(conn, [*before[1:], *after[1:]], actor, reason)
+
     # ------------------------------------------------------------------ projects
     def create_project(self, payload: dict, actor: str | None = None) -> dict:
         slug = _text(payload, "slug", required=True, max_len=40)
@@ -823,6 +882,7 @@ class Store:
                 self._duplicate_linked(conn, target, key, actor)
                 src = {"id": cur.lastrowid, "key": key, "project_id": project["id"]}
                 self._sync_duplicate_link(conn, src, target, actor, ts)
+                self._remerge(conn, src, [src["id"]], actor)
             self._notify({"kind": "ticket_created", "project": slug, "actor": actor, "ts": ts,
                           "ticket": {"key": key, **{f: values[f] for f in NOTIFY_TICKET_FIELDS}}})
         return _with_warnings(self.get_ticket(key))
@@ -854,14 +914,31 @@ class Store:
                 (row["id"], row["id"]),
             )
         ]
-        # report events store the source in `field` and the reporter in `new_value` (see add_report)
-        ticket["reports"] = [
-            dict(r) for r in conn.execute(
-                "SELECT ts, actor, field AS source, new_value AS reporter, body AS feedback FROM events"
-                " WHERE ticket_id=? AND kind='report' ORDER BY id",
-                (row["id"],),
-            )
+        # report events store the source in `field` and the reporter in `new_value` (see add_report).
+        # NEON-34: tickets merged into this one (closed as duplicates of it, transitively) bring their
+        # own original report (`original: true`) and their report events, marked `merged_from`.
+        sub = self._merged_subtree(conn, row["id"])
+        marks = ",".join("?" * len(sub))
+        reports = [
+            {k: v for k, v in dict(r).items() if k != "merged_from" or v != row["key"]}
+            for r in conn.execute(
+                "SELECT e.ts, e.actor, e.field AS source, e.new_value AS reporter, e.body AS feedback,"
+                f" t.key AS merged_from FROM events e JOIN tickets t ON t.id=e.ticket_id"
+                f" WHERE e.ticket_id IN ({marks}) AND e.kind='report' ORDER BY e.ts, e.id", sub)
         ]
+        reports += [
+            {"ts": r["created_at"], "actor": r["actor"], "source": r["source"], "reporter": r["reporter"],
+             "feedback": r["raw_feedback"] or r["description"] or r["title"], "merged_from": r["key"],
+             "original": True}
+            for r in conn.execute(
+                "SELECT t.key, t.created_at, t.source, t.reporter, t.raw_feedback, t.description, t.title,"
+                " (SELECT actor FROM events WHERE ticket_id=t.id AND kind='ticket_created') AS actor"
+                f" FROM tickets t WHERE t.id IN ({marks}) AND t.id<>?", (*sub, row["id"]))
+        ]
+        reports.sort(key=lambda r: r["ts"])
+        ticket["reports"] = reports
+        reporters = [ticket["reporter"], *(r["reporter"] for r in reports)]
+        ticket["affected_reporters"] = list(dict.fromkeys(r for r in reporters if r))
         return ticket
 
     def update_ticket(self, key: str, payload: dict, actor: str | None = None, *,
@@ -910,6 +987,7 @@ class Store:
                 raise StaleVersion(row["key"], row["version"], expected)
             if guard is not None:
                 guard(row, updates)
+            chain = self._report_chain(conn, row["id"])
             if add_tags or remove_tags:
                 tags = (set(json.loads(row["tags"])) | (add_tags or set())) - (remove_tags or set())
                 if len(tags) > MAX_TAGS:
@@ -942,6 +1020,8 @@ class Store:
                     self._duplicate_linked(conn, target, row["key"], actor)
                 if "duplicate_of" in changed:
                     self._sync_duplicate_link(conn, row, target, actor, ts)
+                if "duplicate_of" in changed or "status" in changed:
+                    self._remerge(conn, row, chain, actor)
                 if "urgency" in changed:
                     slug = conn.execute("SELECT slug FROM projects WHERE id=?", (row["project_id"],)).fetchone()[0]
                     after = {**dict(row), **changed}
@@ -1009,12 +1089,15 @@ class Store:
                     raise Conflict(f"{src['key']} is already a duplicate of {existing['key']};"
                                    " unlink it first or update duplicate_of")
                 self._duplicate_target(conn, src["project_id"], src["key"], to)
+                chain = self._report_chain(conn, src["id"])
                 if src["duplicate_of"] != to:
                     conn.execute("UPDATE tickets SET duplicate_of=? WHERE id=?", (to, src["id"]))
                     self._event(conn, src["project_id"], "ticket_updated", actor, ticket_id=src["id"],
                                 field="duplicate_of", old=src["duplicate_of"], new=to)
                     self._duplicate_linked(conn, dst, src["key"], actor)
             self._insert_link(conn, src, dst, kind, actor, ts)
+            if kind == "duplicate_of":  # a ticket already in status duplicate (legacy data) merges now
+                self._remerge(conn, src, chain, actor)
             conn.execute("UPDATE tickets SET updated_at=? WHERE id IN (?,?)", (ts, src["id"], dst["id"]))
             return_key = src["key"]
         return self.get_ticket(return_key)
@@ -1055,18 +1138,25 @@ class Store:
         """Record another report of the issue a ticket covers (a duplicate piece of feedback).
 
         Increments report_count, bumps updated_at and logs a `report` event with
-        body = verbatim feedback, field = source, new_value = reporter.
+        body = verbatim feedback, field = source, new_value = reporter. On a ticket closed as a
+        duplicate the report also counts towards the ticket(s) it duplicates (NEON-34).
         """
         feedback = _text(payload, "feedback", required=True, max_len=50000)
         source = _text(payload, "source", max_len=200)
         reporter = _text(payload, "reporter", max_len=200)
         with self.tx() as conn:
             row = self._ticket_row(conn, key)
-            conn.execute("UPDATE tickets SET report_count=report_count+1, updated_at=? WHERE id=?",
-                         (self._now(), row["id"]))
             self._event(conn, row["project_id"], "report", actor, ticket_id=row["id"],
                         field=source, new=reporter, body=feedback)
-        return self.get_ticket(key)
+            chain = self._report_chain(conn, row["id"])
+            self._recount(conn, chain, actor,
+                          lambda tid: None if tid == row["id"] else f"new report on duplicate {row['key']}")
+            canonical = conn.execute("SELECT key FROM tickets WHERE id=?", (chain[-1],)).fetchone()[0]
+        ticket = self.get_ticket(key)
+        ticket["warnings"] = [] if len(chain) == 1 else [
+            f"{ticket['key']} is closed as a duplicate of {ticket['duplicate_of']}: the report was recorded"
+            f" here and counts towards {canonical}; report on {canonical} directly next time"]
+        return ticket
 
     @staticmethod
     def _ticket_where(project, filters: dict) -> tuple[list[str], list, list[str]]:
