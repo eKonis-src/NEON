@@ -174,4 +174,7 @@ step triage-snap;   TRI=$(neon ticket create --title "Slow export" --type bug --
 step triage-fix;    neon --actor smoke-human ticket update "$TRI" --urgency P2 >/dev/null
                     neon ticket history "$TRI" | grep -q triage_corrected
 step triage-stats;  neon triage stats --since 1h | grep -q '"accuracy": 0.0'
+step append-rationale; neon ticket update SMK-4 --rationale "original reasoning" >/dev/null
+                    neon ticket update SMK-4 --urgency P3 --append-rationale "lowered" | grep -q 'original reasoning\\n\\n\[.*\] lowered'
+step long-history;  neon ticket history SMK-4 | grep -q '"old_value": "original reasoning"'
 echo "smoke OK"

@@ -22,7 +22,16 @@ function fixedIn(text) {
   return html`<a href="${safe}" target="_blank" rel="noopener noreferrer">${pr ? `Pull request #${pr[1]}` : safe}</a>${rest ? html` <span class="dim">${rest}</span>` : ''}`;
 }
 
+// Free-text fields: history keeps the full previous and new text (NEON-69); show it folded.
+const LONG_FIELDS = new Set(['description', 'ai_rationale', 'resolution_note']);
+
 function eventLine(e) {
+  if (e.kind === 'ticket_updated' && LONG_FIELDS.has(e.field)) {
+    const text = (v) => (v ? html`<div class="prose">${markdown(v)}</div>` : html`<p class="empty">Empty.</p>`);
+    return html`changed <strong>${humanize(e.field)}</strong>
+      <details class="ev-long"><summary>Previous and new text</summary>
+        <p class="dim">Before</p>${text(e.old_value)}<p class="dim">After</p>${text(e.new_value)}</details>`;
+  }
   if (e.kind === 'field_changed' || (e.field && e.kind !== 'report')) {
     return html`changed <strong>${humanize(e.field || '')}</strong>${e.old_value ? html` from <span class="ev-val">${e.old_value}</span>` : ''} to <span class="ev-val">${e.new_value ?? 'nothing'}</span>`;
   }
