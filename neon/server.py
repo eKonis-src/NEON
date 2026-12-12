@@ -167,6 +167,15 @@ class Handler(BaseHTTPRequestHandler):
             return f"{self._identity} (via {claimed})"[:100]
         return self._identity
 
+    @property
+    def caller(self) -> str:
+        """The caller's own name as an assignee: the per-actor token's name; with the admin token or
+        no auth, X-Neon-Actor (else `admin` / `anonymous`). Default claim assignee and `me`."""
+        if self._identity not in (None, "admin"):
+            return self._identity
+        claimed = (self.headers.get("X-Neon-Actor") or "").strip()[:200]
+        return claimed or self._identity or "anonymous"
+
     def _dispatch(self, method: str):
         start = time.monotonic()
         self._status = 500
@@ -313,6 +322,15 @@ class Handler(BaseHTTPRequestHandler):
             "identity": self._identity or "anonymous", "is_admin": bool(self._is_admin or not self.cfg.token),
         })
 
+    @route("GET", "/api/v1/me")
+    def me(self):
+        """Who the server thinks the caller is (NEON-92): `neon whoami`, a client-setup check."""
+        auth = "none" if not self.cfg.token else "admin" if self._is_admin else "token"
+        self._send(200, {
+            "actor": self.actor, "name": self.caller, "token_name": self._identity if auth == "token" else None,
+            "auth": auth, "is_admin": auth != "token", "server_version": __version__,
+        })
+
     # ------------------------------------------------------------- projects
     @route("GET", "/api/v1/projects")
     def projects_list(self):
@@ -435,8 +453,7 @@ class Handler(BaseHTTPRequestHandler):
     def ticket_claim(self, key):
         body = self._json_body()
         if not body.get("assignee"):  # default: the per-actor token's name, else X-Neon-Actor
-            claimed = (self.headers.get("X-Neon-Actor") or "").strip()[:200]
-            body["assignee"] = (self._identity if self._identity not in (None, "admin") else claimed) or self.actor
+            body["assignee"] = self.caller
         self._conditional(self.store.claim_ticket, key, body, self.actor)
 
     @route("POST", f"/api/v1/tickets/{SEG}/comments")

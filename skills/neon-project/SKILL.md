@@ -145,4 +145,7 @@ neon token rotate alice     # leaked or lost: new secret, old one stops working
 neon token revoke alice     # person/agent no longer needs access
 ```
 
+`neon whoami` shows which identity your config uses (`auth: token` + `token_name`, or `admin`), so
+you can tell whether a token command will get 403 before running it.
+
 Confirm with the user before revoking or rotating a token: whoever uses it loses access at once.
