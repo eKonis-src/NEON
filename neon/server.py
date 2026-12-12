@@ -192,6 +192,12 @@ class Handler(BaseHTTPRequestHandler):
             self._send(405 if allowed else 404, {"error": "method not allowed" if allowed else "not found"})
         except NeonError as e:
             self._send(e.status, {"error": str(e)})
+        except TimeoutError:  # client stalled mid-body for NEON_REQUEST_TIMEOUT (NEON-42)
+            self.close_connection = True
+            try:
+                self._send(408, {"error": "request timeout"}, headers={"Connection": "close"})
+            except OSError:
+                self._status = 408
         except Exception:  # noqa: BLE001
             log.exception("unhandled error on %s %s", method, self.path)
             self._send(500, {"error": "internal server error"})
@@ -484,10 +490,43 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class Server(ThreadingHTTPServer):
+    """One thread per connection, at most `max_connections` at a time (NEON-42). Connections over
+    the cap get an immediate 503 and are closed, so the accept loop never blocks; together with
+    Handler.timeout (NEON_REQUEST_TIMEOUT) idle or half-sent requests can't pin threads forever."""
     daemon_threads = True
     allow_reuse_address = True
     request_queue_size = 64
     webhooks: WebhookDispatcher | None = None
+    _BUSY_BODY = b'{"error": "too many connections"}\n'
+    BUSY = (b"HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json; charset=utf-8\r\n"
+            b"Content-Length: %d\r\nRetry-After: 1\r\nConnection: close\r\n\r\n%s" % (len(_BUSY_BODY), _BUSY_BODY))
+
+    def __init__(self, address, handler, max_connections: int = 64):
+        self.max_connections = max_connections
+        self._slots = threading.BoundedSemaphore(max_connections)
+        super().__init__(address, handler)
+
+    def process_request(self, request, client_address):
+        if not self._slots.acquire(blocking=False):
+            log.warning("connection limit (%d) reached, rejecting %s", self.max_connections, client_address[0])
+            try:
+                request.settimeout(1)
+                request.sendall(self.BUSY)
+            except OSError:
+                pass
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
 
 
 def make_server(cfg: Config, store: Store | None = None, webhooks: WebhookDispatcher | None = None) -> Server:
@@ -498,8 +537,9 @@ def make_server(cfg: Config, store: Store | None = None, webhooks: WebhookDispat
         webhooks = WebhookDispatcher(cfg.webhook_urls, cfg.webhook_min_urgency, cfg.webhook_timeout)
     if webhooks is not None:
         store.add_listener(webhooks.start())
-    handler = type("BoundHandler", (Handler,), {"store": store, "cfg": cfg, "webhooks": webhooks})
-    server = Server((cfg.host, cfg.port), handler)
+    handler = type("BoundHandler", (Handler,), {"store": store, "cfg": cfg, "webhooks": webhooks,
+                                                "timeout": cfg.request_timeout})
+    server = Server((cfg.host, cfg.port), handler, cfg.max_connections)
     server.webhooks = webhooks
     return server
 
