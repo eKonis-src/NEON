@@ -11,6 +11,7 @@ const QUICK = 8;
 const ATTENTION_LABELS = {
   urgent_not_started: 'Urgent, not started',
   urgent_unassigned: 'Urgent, nobody assigned',
+  needs_review: 'Triage needs review',
   stale_blocked: 'Blocked for a while',
   released_target: 'Targets a shipped version',
   cancelled_target: 'Targets a cancelled version',

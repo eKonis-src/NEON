@@ -68,6 +68,14 @@ step resolution;    neon patchnotes --version 1.0.1 --with-resolution | grep -q 
 step attention;     neon ticket create --title "Unplanned" --type bug --urgency P2 >/dev/null
                     neon summary --stale-days 30 | grep -q '"no_release": 1'
 step attention-bad; [[ $(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $NEON_TOKEN" "$NEON_URL/api/v1/projects/smoke/summary?stale_days=0") == 400 ]]
+step settings;      neon project update --setting triage_policy.urgency=0.8 --setting triage_policy.type=auto \
+                      | grep -q '"auto_apply_min_confidence": 0.8'
+                    { neon project update --setting bogus=1 2>&1 || true; } | grep -q 'HTTP 400: unknown setting'
+step needs-review;  neon ticket create --title "Low confidence" --type bug --urgency P3 --release 1.1.0 --confidence 0.5 \
+                      | grep -q '"needs_review": true'
+                    neon summary | grep -q '"needs_review": 1'
+                    neon ticket list --needs-review --format json | grep -q '"title": "Low confidence"'
+                    neon ticket update SMK-5 --reviewed | grep -q '"needs_review": false'
 step claim;         neon ticket claim SMK-4 | grep -q '"assignee": "smoke"'
                     { neon ticket claim SMK-4 --assignee other 2>&1 || true; } | grep -q 'HTTP 409: .*claimed by smoke'
 step tag-edit;      neon ticket update SMK-4 --add-tag a,b --add-tag c | grep -A4 '"tags"' | grep -q '"c"'

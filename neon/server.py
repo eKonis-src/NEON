@@ -310,6 +310,8 @@ class Handler(BaseHTTPRequestHandler):
             "active_statuses": list(store_mod.ACTIVE_STATUSES), "closed_statuses": list(store_mod.CLOSED_STATUSES),
             "release_statuses": list(store_mod.RELEASE_STATUSES), "link_kinds": list(store_mod.LINK_KINDS),
             "sort_keys": list(store_mod.SORT_KEYS), "attention_kinds": list(store_mod.ATTENTION_KINDS),
+            "project_settings": {k: {"default": d, "description": doc}
+                                 for k, (d, _norm, doc) in store_mod.SETTINGS.items()},
             "identity": self._identity or "anonymous", "is_admin": bool(self._is_admin or not self.cfg.token),
         })
 

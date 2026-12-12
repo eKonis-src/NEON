@@ -166,6 +166,14 @@ MIGRATIONS: dict[int, str | list[str]] = {
             UPDATE tickets SET version = old.version + 1 WHERE id = new.id;
         END""",
     ],
+    # NEON-26: per-project settings (JSON object of documented keys, see store.SETTINGS) and the
+    # triage review queue: tickets whose AI classification the project's triage_policy does not
+    # let through on its own carry needs_review=1 until a human clears it.
+    10: """
+    ALTER TABLE projects ADD COLUMN settings TEXT NOT NULL DEFAULT '{}';
+    ALTER TABLE tickets ADD COLUMN needs_review INTEGER NOT NULL DEFAULT 0;
+    CREATE INDEX ix_tickets_project_review ON tickets(project_id, needs_review);
+    """,
 }
 
 SCHEMA_VERSION = max(MIGRATIONS)
