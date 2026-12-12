@@ -228,7 +228,9 @@ def build_parser() -> argparse.ArgumentParser:
     sm.add_argument("--limit", type=int, help="1-50, default 5")
 
     up = sub.add_parser("updates", help="activity feed (audit log) for a project")
-    up.add_argument("--since", default="24h")
+    up.add_argument("--since", help="default 24h (none with --after-event)")
+    up.add_argument("--after-event", type=int, metavar="ID",
+                    help="only events after this event id, oldest first (cursor: pass the last id you saw)")
     up.add_argument("--limit", type=int)
 
     sr = sub.add_parser("suggest-release", help="semver-based release suggestion")
@@ -365,8 +367,10 @@ def run(argv=None) -> object:
                     for t in tickets]
         return tickets
     if cmd == "updates":
+        cursor = None if args.after_event is None else str(args.after_event)  # "0" must survive the query filter
+        since = args.since or (None if cursor is not None else "24h")
         return c.request("GET", f"/api/v1/projects/{need_project()}/events",
-                         query={"since": parse_since(args.since), "limit": args.limit})
+                         query={"since": parse_since(since), "after_id": cursor, "limit": args.limit})
     if cmd == "suggest-release":
         return c.request("GET", f"/api/v1/projects/{need_project()}/suggest-release",
                          query={"urgency": args.urgency, "type": args.type})

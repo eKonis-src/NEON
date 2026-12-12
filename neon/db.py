@@ -173,7 +173,12 @@ SCHEMA_VERSION = max(MIGRATIONS)
 
 def now() -> str:
     """UTC timestamp, ISO-8601 with milliseconds; lexicographically sortable."""
-    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    return iso(datetime.now(timezone.utc))
+
+
+def iso(dt: datetime) -> str:
+    """Format an aware datetime like `now()` (UTC, milliseconds, trailing Z)."""
+    return dt.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 def connect(path: str) -> sqlite3.Connection:
