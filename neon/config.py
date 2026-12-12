@@ -49,6 +49,38 @@ def parse_webhook_timeout(raw: str | None) -> float:
     return value
 
 
+def host_name(value: str) -> str | None:
+    """Host name of a Host header value ("Example.com:8080", "[::1]:6366"): lowercased, without port
+    or trailing dot; None if malformed. A bare IPv6 address without brackets is accepted too."""
+    v = value.strip().lower()
+    if v.startswith("["):
+        name, sep, port = v[1:].partition("]")
+        if not sep or (port and not (port[0] == ":" and port[1:].isdigit())):
+            return None
+    elif v.count(":") == 1:
+        name, _, port = v.partition(":")
+        if port and not port.isdigit():
+            return None
+    else:
+        name = v
+    name = name.rstrip(".")
+    return name if name and not any(c in name for c in "/@ \t") else None
+
+
+def parse_allowed_hosts(raw: str | None) -> tuple[str, ...]:
+    """NEON_ALLOWED_HOSTS: comma-separated host names (no scheme; a port is ignored) accepted in the
+    Host header besides 127.0.0.1 / localhost / ::1, or "*" for any (NEON-43)."""
+    hosts = []
+    for part in (raw or "").split(","):
+        if not part.strip():
+            continue
+        host = "*" if part.strip() == "*" else host_name(part)
+        if host is None:
+            raise ValueError(f"NEON_ALLOWED_HOSTS: expected host names like neon.example.com, got {part.strip()!r}")
+        hosts.append(host)
+    return tuple(hosts)
+
+
 @dataclass(frozen=True)
 class Config:
     host: str
@@ -64,6 +96,7 @@ class Config:
     webhook_min_urgency: str = "P1"
     webhook_timeout: float = 5.0
     web_dir: str | None = DEFAULT_WEB_DIR  # web UI served at / (None: disabled)
+    allowed_hosts: tuple[str, ...] = ()  # extra Host header names besides loopback (NEON-43)
 
     @classmethod
     def from_env(cls, env=os.environ, *, webhooks: bool = True) -> "Config":
@@ -83,4 +116,5 @@ class Config:
             webhook_min_urgency=parse_webhook_min_urgency(env.get("NEON_WEBHOOK_MIN_URGENCY")) if webhooks else "P1",
             webhook_timeout=parse_webhook_timeout(env.get("NEON_WEBHOOK_TIMEOUT")) if webhooks else 5.0,
             web_dir=parse_web_dir(env.get("NEON_WEB_DIR")),
+            allowed_hosts=parse_allowed_hosts(env.get("NEON_ALLOWED_HOSTS")),
         )

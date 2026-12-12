@@ -41,6 +41,21 @@ The API listens on `127.0.0.1:6366` by default. To reach it from other machines,
 a reverse proxy with TLS (or an SSH tunnel / Tailscale) instead of binding it publicly; every
 `/api/v1` call needs the bearer token.
 
+**Host allow-list and browser protection.** `127.0.0.1`, `localhost` and `[::1]` (any port) are always
+accepted in the `Host` header; `NEON_ALLOWED_HOSTS` adds more (comma-separated host names, e.g.
+`NEON_ALLOWED_HOSTS=neon.example.com`, or `*` for any). Other hosts get **421**, which stops DNS-rebinding
+pages from reading the API or `/metrics`.
+
+- Without `NEON_TOKEN` (localhost development) the allow-list is always on, and because any web page
+  could otherwise write to the unauthenticated API, requests with a foreign `Origin` get **403** and
+  writes whose body isn't `Content-Type: application/json` get **415**. The CLI and the web UI
+  (same-origin) already send what's needed.
+- With `NEON_TOKEN` the allow-list applies only once `NEON_ALLOWED_HOSTS` is set, so existing
+  deployments keep working. Behind a reverse proxy that forwards the public `Host` (Caddy does;
+  nginx sends `127.0.0.1:6366` unless you set `proxy_set_header Host $host`), set
+  `NEON_ALLOWED_HOSTS` to the public host name to turn it on. Origin / Content-Type checks are not
+  needed there: browsers never attach the bearer token to cross-site requests.
+
 Then register your project (or ask Claude to do it with the `neon-project` skill):
 
 ```bash

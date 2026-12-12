@@ -5,6 +5,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="$(mktemp -d)"; trap 'kill $PID $HOOK_PID 2>/dev/null || true; rm -rf "$WORK"' EXIT
 export PYTHONPATH="$ROOT" NEON_DB="$WORK/neon.db" NEON_BACKUP_DIR="$WORK/backups" NEON_PORT="${NEON_PORT:-16399}"
 export NEON_TOKEN=smoke-token NEON_METRICS_TOKEN=smoke-metrics NEON_URL="http://127.0.0.1:$NEON_PORT" NEON_CONFIG="$WORK/none.json" NEON_ACTOR=smoke
+export NEON_ALLOWED_HOSTS=neon.smoke.test
 neon() { "$ROOT/bin/neon" "$@"; }
 
 # Webhook receiver on a free port: appends each POSTed body to hooks.jsonl.
@@ -88,6 +89,8 @@ step backup;        python3 -m neon.backup run | grep -q sha256
 step readiness;     neon health | grep -q '"status": "ok"'
 step verify-backup; BK=("$NEON_BACKUP_DIR"/neon-*.db.gz); python3 -m neon.backup verify "${BK[0]}" | grep -q '"ok": true'
 step probe;         python3 -m neon.health --url "$NEON_URL" >/dev/null
+step host-421;      [[ $(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example' "$NEON_URL/healthz") == 421 ]]
+                    [[ $(curl -s -o /dev/null -w '%{http_code}' -H 'Host: neon.smoke.test' "$NEON_URL/healthz") == 200 ]]
 step metrics-auth;  [[ $(curl -s -o /dev/null -w '%{http_code}' "$NEON_URL/metrics") == 401 ]]
 step metrics;       curl -fsS -H "Authorization: Bearer $NEON_METRICS_TOKEN" "$NEON_URL/metrics" | grep -q 'neon_tickets{project="smoke"'
 step webhook-metrics; curl -fsS -H "Authorization: Bearer $NEON_METRICS_TOKEN" "$NEON_URL/metrics" | grep -q 'neon_webhooks_total{result="delivered"} 3'   # P1 create, ship, reship
