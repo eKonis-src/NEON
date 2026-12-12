@@ -150,6 +150,22 @@ class TestClientInstall(ClientSetupCase):
                                     "cannot reach")
 
 
+class TestClientModulesComplete(unittest.TestCase):
+    def test_client_modules_import_only_client_modules(self):
+        """Every neon module a client module imports (incl. lazy imports like `neon mcp`) is installed."""
+        import re
+        pkg = os.path.join(ROOT, "neon")
+        for name in client_setup.CLIENT_MODULES:
+            with open(os.path.join(pkg, name)) as f:
+                src = f.read()
+            deps = re.findall(r"^\s*from \.(\w*) import (\w+)", src, re.M)
+            for mod, first in deps:
+                dep = f"{mod or first}.py"
+                if dep == "__version__.py":
+                    continue
+                self.assertIn(dep, client_setup.CLIENT_MODULES, f"{name} imports {dep}")
+
+
 class TestSetupCommand(ClientSetupCase):
     public_url = "https://neon.example.com"
 
