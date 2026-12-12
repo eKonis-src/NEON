@@ -177,4 +177,12 @@ step triage-stats;  neon triage stats --since 1h | grep -q '"accuracy": 0.0'
 step append-rationale; neon ticket update SMK-4 --rationale "original reasoning" >/dev/null
                     neon ticket update SMK-4 --urgency P3 --append-rationale "lowered" | grep -q 'original reasoning\\n\\n\[.*\] lowered'
 step long-history;  neon ticket history SMK-4 | grep -q '"old_value": "original reasoning"'
+step idempotency;   K1=$(neon --idempotency-key smoke-idem-1 ticket create --title "Once" --type chore --urgency P3 \
+                      | python3 -c 'import json,sys; print(json.load(sys.stdin)["key"])')
+                    K2=$(neon --idempotency-key smoke-idem-1 ticket create --title "Once" --type chore --urgency P3 \
+                      | python3 -c 'import json,sys; print(json.load(sys.stdin)["key"])')
+                    [[ -n "$K1" && "$K1" == "$K2" ]]
+                    [[ $(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $NEON_TOKEN" -H 'Idempotency-Key: smoke-idem-1' \
+                      -H 'Content-Type: application/json' -d '{"title":"Other","type":"chore","urgency":"P3"}' "$NEON_URL/api/v1/projects/smoke/tickets") == 422 ]]
+                    { neon ticket list -q Once --brief | grep -c '"key"'; } | grep -qx 1
 echo "smoke OK"

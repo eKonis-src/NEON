@@ -322,6 +322,21 @@ MIGRATIONS: dict[int, str | list[str]] = {
     );
     CREATE INDEX ix_inbox_project_status ON inbox_items(project_id, status, id);
     """,
+    # NEON-62: Idempotency-Key on creates. One row per (scope, key): the request's fingerprint and the
+    # response it got, written in the same transaction as the write itself. Pruned after the window.
+    12: """
+    CREATE TABLE idempotency_keys (
+        id           INTEGER PRIMARY KEY,
+        scope        TEXT NOT NULL,
+        key          TEXT NOT NULL,
+        fingerprint  TEXT NOT NULL,
+        status       INTEGER NOT NULL,
+        response     TEXT NOT NULL,
+        created_at   TEXT NOT NULL,
+        UNIQUE (scope, key)
+    );
+    CREATE INDEX ix_idempotency_keys_created ON idempotency_keys(created_at);
+    """,
 }
 
 SCHEMA_VERSION = max(MIGRATIONS)

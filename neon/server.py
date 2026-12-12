@@ -14,6 +14,7 @@ or "anonymous", is recorded as before.
 """
 from __future__ import annotations
 
+import hashlib
 import hmac
 import json
 import logging
@@ -263,6 +264,24 @@ class Handler(BaseHTTPRequestHandler):
                                      for v in q["assignee"].split(","))
         return q
 
+    def _create(self, status: int, fn, *args, body: dict):
+        """Answer a POST that creates something. With an `Idempotency-Key` header (NEON-62) the write
+        runs at most once per key and caller within 24h: a retry gets the first response again (same
+        status, `Idempotent-Replayed: true`) and creates nothing; the same key with another request
+        is 422. The key is scoped to the authenticated identity (token name or admin), else to
+        X-Neon-Actor."""
+        key = self.headers.get("Idempotency-Key")
+        if key is None:
+            self._send(status, fn(*args))
+            return
+        scope = self._identity or (self.headers.get("X-Neon-Actor") or "anonymous")[:100]
+        fingerprint = hashlib.sha256(json.dumps(
+            {"method": self.command, "path": urlparse(self.path).path.rstrip("/"), "body": body},
+            sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+        result, status, replayed = self.store.idempotent(scope, key.strip(), fingerprint, status,
+                                                         lambda: fn(*args))
+        self._send(status, result, headers={"Idempotent-Replayed": "true" if replayed else "false"})
+
     def _dispatch(self, method: str):
         start = time.monotonic()
         self._status = 500
@@ -441,7 +460,8 @@ class Handler(BaseHTTPRequestHandler):
 
     @route("POST", "/api/v1/projects")
     def projects_create(self):
-        self._send(201, self.store.create_project(self._json_body(), self.actor))
+        body = self._json_body()
+        self._create(201, self.store.create_project, body, self.actor, body=body)
 
     @route("GET", f"/api/v1/projects/{SEG}")
     def project_get(self, slug):
@@ -489,7 +509,8 @@ class Handler(BaseHTTPRequestHandler):
 
     @route("POST", f"/api/v1/projects/{SEG}/releases")
     def releases_create(self, slug):
-        self._send(201, self.store.create_release(slug, self._json_body(), self.actor))
+        body = self._json_body()
+        self._create(201, self.store.create_release, slug, body, self.actor, body=body)
 
     @route("PATCH", f"/api/v1/projects/{SEG}/releases/{SEG}")
     def release_update(self, slug, version):
@@ -518,7 +539,8 @@ class Handler(BaseHTTPRequestHandler):
 
     @route("POST", f"/api/v1/projects/{SEG}/tickets")
     def tickets_create(self, slug):
-        self._send(201, self.store.create_ticket(slug, self._json_body(), self.actor))
+        body = self._json_body()
+        self._create(201, self.store.create_ticket, slug, body, self.actor, body=body)
 
     @route("GET", f"/api/v1/projects/{SEG}/tickets/similar")
     def tickets_similar(self, slug):
@@ -591,11 +613,13 @@ class Handler(BaseHTTPRequestHandler):
 
     @route("POST", f"/api/v1/tickets/{SEG}/comments")
     def ticket_comment(self, key):
-        self._send(201, self.store.add_comment(key, self._json_body().get("body"), self.actor))
+        body = self._json_body()
+        self._create(201, self.store.add_comment, key, body.get("body"), self.actor, body=body)
 
     @route("POST", f"/api/v1/tickets/{SEG}/links")
     def ticket_link(self, key):
-        self._send(201, self.store.add_link(key, self._json_body(), self.actor))
+        body = self._json_body()
+        self._create(201, self.store.add_link, key, body, self.actor, body=body)
 
     @route("POST", f"/api/v1/tickets/{SEG}/links/remove")
     def ticket_unlink(self, key):
@@ -603,7 +627,8 @@ class Handler(BaseHTTPRequestHandler):
 
     @route("POST", f"/api/v1/tickets/{SEG}/reports")
     def ticket_report(self, key):
-        self._send(201, self.store.add_report(key, self._json_body(), self.actor))
+        body = self._json_body()
+        self._create(201, self.store.add_report, key, body, self.actor, body=body)
 
     @route("GET", f"/api/v1/tickets/{SEG}/events")
     def ticket_events(self, key):
