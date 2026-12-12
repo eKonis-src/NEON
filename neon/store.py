@@ -46,6 +46,8 @@ TOKEN_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,39}$")
 RESERVED_TOKEN_NAMES = ("admin", "anonymous")  # identities the server derives itself
 TOKEN_PREFIX = "neon_"
 LAST_USED_RESOLUTION = timedelta(minutes=1)
+IDEMPOTENCY_TTL = timedelta(hours=24)  # NEON-62: how long an Idempotency-Key replays its first result
+IDEMPOTENCY_KEY_RE = re.compile(r"^[\x21-\x7e]{1,255}$")  # visible ASCII, like a UUID or any client token
 BACKLOG = "backlog"
 MAX_TAGS = 30
 # Attention kinds, in sort order (after urgency). See Store.summary.
@@ -121,6 +123,10 @@ class NotFound(NeonError):
 
 class Conflict(NeonError):
     status = 409
+
+
+class Unprocessable(NeonError):
+    status = 422
 
 
 class StaleVersion(Conflict):
@@ -355,12 +361,23 @@ class Store:
         Notifications queued with `_notify` inside the transaction reach the listeners only after
         COMMIT; a rollback discards them.
 
+        Re-entrant (NEON-62): a `tx()` opened inside another on the same thread joins it, so a write
+        method can run inside `idempotent()` and both commit or roll back together.
+
         NEON-60: the transaction's single timestamp (`_now()`) is taken only once the write lock is
         held, so every created_at/updated_at/event ts it writes is ordered like the commits.
         """
         conn = self._conn()
+        if getattr(self._local, "depth", 0):
+            self._local.depth += 1
+            try:
+                yield conn
+            finally:
+                self._local.depth -= 1
+            return
         self._local.pending = []
         conn.execute("BEGIN IMMEDIATE")
+        self._local.depth = 1
         try:
             self._local.ts = self._tx_timestamp(conn)
             yield conn
@@ -374,6 +391,7 @@ class Store:
             self._deliver(pending)
         finally:
             self._local.ts = None
+            self._local.depth = 0
 
     @staticmethod
     def _tx_timestamp(conn: sqlite3.Connection) -> str:
@@ -402,6 +420,34 @@ class Store:
         if ts is None:
             raise RuntimeError("Store._now() called outside a write transaction")
         return ts
+
+    def idempotent(self, scope: str, key: str, fingerprint: str, status: int,
+                   fn: Callable[[], Any]) -> tuple[Any, int, bool]:
+        """Run the write `fn()` at most once per (scope, key) within IDEMPOTENCY_TTL (NEON-62).
+
+        Returns (result, status, replayed). The first request runs `fn` and stores its result in the
+        same transaction, so a create whose response was lost is still found on retry. A later request
+        with the same key and the same `fingerprint` gets the stored result (replayed=True) and writes
+        nothing; a different fingerprint is Unprocessable (422). Failed writes store nothing, so a
+        retry after an error runs again. Expired keys are pruned on the way."""
+        if not isinstance(key, str) or not IDEMPOTENCY_KEY_RE.match(key):
+            raise Invalid("Idempotency-Key must be 1-255 visible ASCII characters (e.g. a UUID)")
+        with self.tx() as conn:
+            cutoff = db.iso(datetime.fromisoformat(self._now().replace("Z", "+00:00")) - IDEMPOTENCY_TTL)
+            conn.execute("DELETE FROM idempotency_keys WHERE created_at < ?", (cutoff,))
+            row = conn.execute("SELECT fingerprint, status, response FROM idempotency_keys"
+                               " WHERE scope=? AND key=?", (scope, key)).fetchone()
+            if row is not None:
+                if not hmac.compare_digest(row["fingerprint"], fingerprint):
+                    raise Unprocessable("Idempotency-Key was already used for a different request (other"
+                                        " endpoint or payload) in the last"
+                                        f" {int(IDEMPOTENCY_TTL.total_seconds() // 3600)}h; use a new key")
+                return json.loads(row["response"]), row["status"], True
+            result = fn()
+            conn.execute("INSERT INTO idempotency_keys(scope, key, fingerprint, status, response, created_at)"
+                         " VALUES (?,?,?,?,?,?)",
+                         (scope, key, fingerprint, status, json.dumps(result, ensure_ascii=False), self._now()))
+            return result, status, False
 
     def add_listener(self, fn: Callable[[dict], Any]) -> None:
         """Register `fn(event)`, called after each committed write that produced a notification

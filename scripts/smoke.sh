@@ -91,4 +91,9 @@ step probe;         python3 -m neon.health --url "$NEON_URL" >/dev/null
 step metrics-auth;  [[ $(curl -s -o /dev/null -w '%{http_code}' "$NEON_URL/metrics") == 401 ]]
 step metrics;       curl -fsS -H "Authorization: Bearer $NEON_METRICS_TOKEN" "$NEON_URL/metrics" | grep -q 'neon_tickets{project="smoke"'
 step webhook-metrics; curl -fsS -H "Authorization: Bearer $NEON_METRICS_TOKEN" "$NEON_URL/metrics" | grep -q 'neon_webhooks_total{result="delivered"} 3'   # P1 create, ship, reship
+step idempotency;   for _ in 1 2; do neon --idempotency-key smoke-idem-1 ticket create --title "Once" --type chore --urgency P3 \
+                      | grep -q '"key": "SMK-5"'; done
+                    [[ $(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $NEON_TOKEN" -H 'Idempotency-Key: smoke-idem-1' \
+                      -H 'Content-Type: application/json' -d '{"title":"Other","type":"chore","urgency":"P3"}' "$NEON_URL/api/v1/projects/smoke/tickets") == 422 ]]
+                    { neon ticket list -q Once --brief | grep -c '"key"'; } | grep -qx 1
 echo "smoke OK"

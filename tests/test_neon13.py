@@ -172,7 +172,8 @@ class TestReportCLI(unittest.TestCase):
         calls = self.run_cli("ticket", "report", "APP-3", "--feedback", "it broke", "--source", "email",
                              "--reporter", "bob")
         self.assertEqual(calls, [(("POST", "/api/v1/tickets/APP-3/reports",
-                                   {"source": "email", "reporter": "bob", "feedback": "it broke"}), {})])
+                                   {"source": "email", "reporter": "bob", "feedback": "it broke"}),
+                                  {"idempotent": True})])
 
     def test_report_feedback_from_stdin(self):
         calls = self.run_cli("ticket", "report", "APP-3", "--feedback", "-", stdin="line 1\nline 2\n")

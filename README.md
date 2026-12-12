@@ -165,6 +165,9 @@ neon ticket show APP-12 / history APP-12
 #   lists (ticket list/similar/history, updates, project/release/token list) print an aligned table
 #   on a terminal and JSON when piped; force either with --format table|json or NEON_FORMAT=table|json
 neon ticket create --title ... --type bug --urgency P1 --release 1.0.1   # or --json - for a full payload
+#   creates (project/release/ticket create, comment, link, report) send an Idempotency-Key and are retried
+#   with it on a timeout or dropped connection, so a lost response never makes a second ticket.
+#   Re-running a command whose outcome you didn't see? Pass the same --idempotency-key KEY both times.
 neon ticket update APP-12 --status done --fixed-in a1b2c3 --resolution "Saving large files no longer crashes"
                                                 # create/update print warnings to stderr (also in the JSON "warnings" list),
                                                 # e.g. done without target_release or without fixed_in; the write still happens
@@ -236,6 +239,16 @@ Ticket writes (create, update, comment) return the ticket plus a `warnings` list
 empty) of non-blocking hints: a `done` ticket without `target_release` (or with `backlog`) won't appear in
 any versioned patch notes, and a `done` ticket should record `fixed_in`. Tickets carry optional
 `fixed_in` (commit SHA, PR URL…, max 500 chars) and `resolution_note` (user-facing, max 5000 chars).
+
+**Idempotent creates.** `POST` to `/projects`, `.../releases`, `.../tickets`, `.../comments`,
+`.../links` and `.../reports` accept an `Idempotency-Key` header (1–255 visible ASCII characters, e.g.
+a UUID). The first request with a key runs, and its response is stored in the same transaction as the
+write. For 24 hours a request with the same key from the same caller (token name, or `X-Neon-Actor`
+without auth) gets that response again (same status and body, header `Idempotent-Replayed: true`)
+and writes nothing, also when the first request is still running. The same key with a different
+method, path or body is **422**. Failed requests (4xx) store nothing, so they can be retried with the
+same key. Expired keys are pruned. Other routes ignore the header (token create never stores its
+one-time secret).
 
 Nothing is ever deleted through the API. Tickets are closed as `done`, `wontfix` or `duplicate`.
 
