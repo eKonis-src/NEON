@@ -126,7 +126,7 @@ add a few lowercase `tags`.
 | urgency | meaning | typical signals |
 |---------|---------|-----------------|
 | `P0` | critical — drop everything, hotfix | outage, data loss/corruption, security hole being exposed, payments broken, all users blocked |
-| `P1` | high — next patch | core flow broken for a significant group, no reasonable workaround, paying customer blocked, regression in the last release |
+| `P1` | high — next patch (fixes); next minor (feature, improvement, question) | core flow broken for a significant group, no reasonable workaround, paying customer blocked, regression in the last release |
 | `P2` | medium — next minor | real problem with a workaround, secondary feature broken, strong feature request aligned with the brief |
 | `P3` | low — backlog | polish, edge cases, nice-to-haves, requests not clearly aligned with the brief |
 
@@ -142,9 +142,21 @@ wake people up, so don't inflate urgency.
 neon -p <slug> suggest-release --urgency P1 --type bug
 ```
 
-This gives a deterministic semver baseline (P0 → hotfix patch, P1 fixes → next patch,
-features/P2 → next minor, P3 → `backlog`) and tells you whether a matching release is already
-planned. Use it as the default, then apply judgement and say why if you deviate, e.g.:
+This gives a deterministic semver baseline and tells you whether a matching release is already
+planned (an already planned release of the same kind is preferred):
+
+| urgency | type | suggested release |
+|---------|------|-------------------|
+| P0 | any | hotfix: next patch |
+| P1 | bug, security, performance, docs, chore (fixes) | next patch |
+| P1 | feature, improvement, question (not a fix) | next minor — a P1 feature still changes behaviour, so it is not a patch; ship it early in the minor cycle, or argue for a hotfix in `ai_rationale` if it truly can't wait |
+| P2 | any | next minor |
+| P3 | any | `backlog` |
+
+Planned pre-releases (`2.1.0-rc.1`, `2.0.1-beta`) are skipped by default — they are listed in
+`skipped_prereleases` and named in `reasoning`; target a pre-release only if the user asks for it
+(`--include-prereleases`). Use the suggestion as the default, then apply judgement and say why if
+you deviate, e.g.:
 - a release is `in_progress` and the state says "freeze" → push non-P0 work to the one after;
 - a "small fix" that actually needs a schema change → next minor, not a patch;
 - never put a new `feature` in a patch release unless it is P0.
