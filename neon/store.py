@@ -53,6 +53,13 @@ ATTENTION_KINDS = ("urgent_not_started", "urgent_unassigned", "stale_blocked",
                    "released_target", "no_release", "cancelled_target")
 ATTENTION_LIMIT = 50
 DEFAULT_STALE_DAYS = 7
+# Raw feedback inbox (NEON-30). Resolutions an agent records after triaging an item.
+INBOX_STATUSES = ("pending", "filed", "merged", "ignored")
+INBOX_RESOLVED = ("filed", "merged", "ignored")
+INBOX_MAX_TEXT = 20000         # characters of feedback per item
+INBOX_MAX_PENDING = 5000       # per project: intake answers 429 beyond this, so a flood can't grow the DB forever
+INBOX_DEFAULT_LIMIT = 50
+INBOX_MAX_LIMIT = 500
 
 # Full-text search (NEON-11). bm25 column weights follow the tickets_fts column order:
 # title, description, raw_feedback, component, tags.
@@ -121,6 +128,10 @@ class NotFound(NeonError):
 
 class Conflict(NeonError):
     status = 409
+
+
+class TooMany(NeonError):
+    status = 429
 
 
 class StaleVersion(Conflict):
@@ -1320,6 +1331,164 @@ class Store:
         events = [dict(r) for r in rows]
         return events if after_id is not None else events[::-1]
 
+    # ------------------------------------------------------------------ inbox (NEON-30)
+    @staticmethod
+    def _inbox_out(row: sqlite3.Row, slug: str) -> dict:
+        item = dict(row)
+        item.pop("project_id", None)
+        item["project"] = slug
+        status, key, note = item["status"], item["ticket_key"], item["note"]
+        item["resolution"] = (None if status == "pending" else
+                              f"ignored ({note})" if status == "ignored" else f"{status} → {key}")
+        return item
+
+    def _inbox_row(self, conn, project_id: int, item_id) -> sqlite3.Row:
+        try:
+            if isinstance(item_id, bool):
+                raise ValueError
+            item_id = int(str(item_id).strip().lstrip("#"))
+        except (TypeError, ValueError):
+            raise NotFound(f"inbox item {item_id!r} not found (ids are integers)") from None
+        row = conn.execute("SELECT * FROM inbox_items WHERE id=? AND project_id=?",
+                           (item_id, project_id)).fetchone()
+        if row is None:
+            raise NotFound(f"inbox item {item_id} not found")
+        return row
+
+    def add_inbox_item(self, slug: str, payload: dict, actor: str | None = None) -> tuple[dict, bool]:
+        """Store raw feedback as a `pending` inbox item. Returns (item, created).
+
+        With an `external_id` the call is idempotent per project: a retry returns the item stored by
+        the first call (created=False) and changes nothing, whatever the rest of the payload says.
+        """
+        text = _text(payload, "text", required=True, max_len=INBOX_MAX_TEXT)
+        url = _text(payload, "url", max_len=2000)
+        if url is not None and not re.match(r"^https?://[^\s]+$", url, re.IGNORECASE):
+            raise Invalid("'url' must be an http(s) URL")
+        values = {"external_id": _text(payload, "external_id", max_len=200), "text": text,
+                  "source": _text(payload, "source", max_len=200),
+                  "reporter": _text(payload, "reporter", max_len=200), "url": url}
+        with self.tx() as conn:
+            ts = self._now()
+            project = self._project_row(conn, slug)
+            if values["external_id"] is not None:
+                row = conn.execute("SELECT * FROM inbox_items WHERE project_id=? AND external_id=?",
+                                   (project["id"], values["external_id"])).fetchone()
+                if row is not None:
+                    return self._inbox_out(row, slug), False
+            pending = conn.execute("SELECT COUNT(*) FROM inbox_items WHERE project_id=? AND status='pending'",
+                                   (project["id"],)).fetchone()[0]
+            if pending >= INBOX_MAX_PENDING:
+                raise TooMany(f"inbox of '{slug}' already holds {pending} pending items"
+                              f" (limit {INBOX_MAX_PENDING}); process it before sending more")
+            cur = conn.execute(
+                f"INSERT INTO inbox_items(project_id, {', '.join(values)}, status, submitted_by, created_at,"
+                f" updated_at) VALUES (?,{','.join('?' * len(values))},'pending',?,?,?)",
+                (project["id"], *values.values(), actor, ts, ts))
+            self._event(conn, project["id"], "inbox_received", actor,
+                        body=f"inbox item {cur.lastrowid}" + (f" from {values['source']}" if values["source"] else ""))
+            row = conn.execute("SELECT * FROM inbox_items WHERE id=?", (cur.lastrowid,)).fetchone()
+        return self._inbox_out(row, slug), True
+
+    def get_inbox_item(self, slug: str, item_id) -> dict:
+        conn = self.read()
+        project = self._project_row(conn, slug)
+        return self._inbox_out(self._inbox_row(conn, project["id"], item_id), slug)
+
+    def list_inbox(self, slug: str, *, status: str | None = "pending", limit: int | str | None = None,
+                   sort: str | None = None, after_id: int | str | None = None) -> list[dict]:
+        """Inbox items. status: comma list of pending/filed/merged/ignored, 'resolved' or 'all'
+        (default pending). sort: oldest (default for pending: a queue) or newest (default otherwise)."""
+        status = (status or "pending").strip()
+        if status == "all":
+            statuses = list(INBOX_STATUSES)
+        elif status == "resolved":
+            statuses = list(INBOX_RESOLVED)
+        else:
+            statuses = [s.strip() for s in status.split(",") if s.strip()]
+            for s in statuses:
+                if s not in INBOX_STATUSES:
+                    raise Invalid(f"'status' must be one of: {', '.join(INBOX_STATUSES)}, resolved, all (got {s!r})")
+        sort = sort or ("oldest" if statuses == ["pending"] else "newest")
+        if sort not in ("oldest", "newest"):
+            raise Invalid("'sort' must be oldest or newest")
+        try:
+            limit = max(1, min(int(limit or INBOX_DEFAULT_LIMIT), INBOX_MAX_LIMIT))
+        except (TypeError, ValueError):
+            raise Invalid("'limit' must be an integer") from None
+        where, args = [], []
+        if after_id not in (None, ""):
+            try:
+                after_id = int(after_id)
+            except (TypeError, ValueError):
+                raise Invalid("'after_id' must be an integer (an inbox item id)") from None
+            where.append("id>?" if sort == "oldest" else "id<?")
+            args.append(after_id)
+        conn = self.read()
+        project = self._project_row(conn, slug)
+        rows = conn.execute(
+            f"SELECT * FROM inbox_items WHERE project_id=? AND status IN ({','.join('?' * len(statuses))})"
+            f"{''.join(' AND ' + w for w in where)} ORDER BY id {'ASC' if sort == 'oldest' else 'DESC'} LIMIT ?",
+            (project["id"], *statuses, *args, limit)).fetchall()
+        return [self._inbox_out(r, slug) for r in rows]
+
+    def inbox_counts(self, slug: str) -> dict:
+        conn = self.read()
+        project = self._project_row(conn, slug)
+        counts = {s: 0 for s in INBOX_STATUSES}
+        counts.update({r[0]: r[1] for r in conn.execute(
+            "SELECT status, COUNT(*) FROM inbox_items WHERE project_id=? GROUP BY status", (project["id"],))})
+        return counts
+
+    def resolve_inbox_item(self, slug: str, item_id, payload: dict, actor: str | None = None) -> dict:
+        """Record what became of an inbox item.
+
+        status filed|merged needs `ticket` (an existing ticket of the same project), ignored needs a
+        `reason`; status pending reopens a resolved item. Re-sending the current resolution is a no-op;
+        changing a resolution needs a reopen first (409), so two agents can't both claim one item.
+        """
+        status = _choice(payload, "status", INBOX_STATUSES, required=True)
+        ticket = _upper(_text(payload, "ticket", max_len=30))
+        note = _text(payload, "reason", max_len=1000)
+        if status in ("filed", "merged"):
+            if not ticket:
+                raise Invalid(f"status '{status}' requires 'ticket' (the key it was {status} into)")
+            if not KEY_RE.match(ticket):
+                raise Invalid(f"'ticket' is not a ticket key: {ticket!r}")
+        elif ticket:
+            raise Invalid(f"'ticket' only applies to filed or merged (got status '{status}')")
+        if status == "ignored" and not note:
+            raise Invalid("status 'ignored' requires a 'reason'")
+        with self.tx() as conn:
+            project = self._project_row(conn, slug)
+            row = self._inbox_row(conn, project["id"], item_id)
+            current = row["status"]
+            if current == status and (status == "pending" or (row["ticket_key"] == ticket
+                                                              and (note is None or row["note"] == note))):
+                return self._inbox_out(row, slug)  # idempotent repeat
+            if current != "pending" and status != "pending":
+                raise Conflict(f"inbox item {row['id']} is already {self._inbox_out(row, slug)['resolution']};"
+                               " reopen it first (status pending, CLI: --reopen) to change that")
+            target = None
+            if ticket:
+                target = conn.execute("SELECT id, project_id FROM tickets WHERE key=?", (ticket,)).fetchone()
+                if target is None:
+                    raise Invalid(f"'ticket': {ticket} does not exist")
+                if target["project_id"] != project["id"]:
+                    raise Invalid(f"'ticket': {ticket} belongs to another project")
+            ts = self._now()
+            reopening = status == "pending"
+            conn.execute("UPDATE inbox_items SET status=?, ticket_key=?, note=?, resolved_by=?, resolved_at=?,"
+                         " updated_at=? WHERE id=?",
+                         (status, ticket, note if not reopening else None, None if reopening else actor,
+                          None if reopening else ts, ts, row["id"]))
+            new = self._inbox_out(conn.execute("SELECT * FROM inbox_items WHERE id=?", (row["id"],)).fetchone(), slug)
+            self._event(conn, project["id"], "inbox_reopened" if reopening else "inbox_resolved", actor,
+                        ticket_id=target["id"] if target is not None else None, field=f"inbox item {row['id']}",
+                        old=current, new="pending" if reopening else new["resolution"],
+                        body=note if reopening else None)
+        return new
+
     # ------------------------------------------------------------------ reporting
     def summary(self, slug: str, *, stale_days: int | str | None = None) -> dict:
         if stale_days is None or stale_days == "":
@@ -1373,6 +1542,8 @@ class Store:
             "attention_counts": attention_counts,
             "stale_days": stale_days,
             "open_releases": self.list_releases(slug, status="planned,in_progress"),
+            "inbox_pending": conn.execute("SELECT COUNT(*) FROM inbox_items WHERE project_id=? AND"
+                                          " status='pending'", (pid,)).fetchone()[0],
             "urgency_scale": URGENCY_LABELS,
         }
 

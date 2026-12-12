@@ -14,8 +14,12 @@ def _width() -> int:
     return max(shutil.get_terminal_size((120, 24)).columns, 60)
 
 
+_CONTROL = {c: None for c in (*range(0, 32), *range(127, 160))}
+
+
 def _one_line(text) -> str:
-    return " ".join(str(text).split())  # no newlines or runs of spaces
+    # no newlines or runs of spaces; no control characters (ANSI escapes in feedback can't drive the terminal)
+    return " ".join(str(text).split()).translate(_CONTROL)
 
 
 def _clip(text: str, n: int) -> str:
@@ -106,3 +110,10 @@ def tokens(items: list[dict]) -> str:
     rows = [{**t, "active": "yes" if t.get("active") else "no", "last": _when(t.get("last_used_at"))}
             for t in items]
     return table(rows, [("name", "NAME"), ("active", "ACTIVE"), ("last", "LAST USED")])
+
+
+def inbox(items: list[dict]) -> str:
+    rows = [{**i, "received": _when(i.get("created_at")), "resolution": i.get("resolution") or ""}
+            for i in items]
+    return table(rows, [("id", "ID"), ("status", "STATUS"), ("source", "SOURCE"), ("reporter", "REPORTER"),
+                        ("text", "TEXT"), ("resolution", "RESOLUTION"), ("received", "RECEIVED")], flex="text")

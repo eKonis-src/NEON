@@ -111,7 +111,7 @@ The skills are picked up automatically by any Claude Code session on the server:
 
 | skill | say things like |
 |-------|-----------------|
-| `neon-feedback` | "Log this feedback: *users on Safari can't log in since yesterday, also someone wants CSV export*" |
+| `neon-feedback` | "Log this feedback: *users on Safari can't log in since yesterday, also someone wants CSV export*", "Process the inbox" |
 | `neon-status` | "What's ongoing on myapp?", "Any updates since Monday?", "What's in 1.4.0?", "Status of APP-12" |
 | `neon-release` | "Write the patch notes for 1.4.0", "Ship 1.4.0 and move what's left to 1.4.1" |
 | `neon-project` | "Update the project state: we're in freeze", "Close APP-12, fixed in a1b2c3", "APP-15 is a duplicate of APP-9" |
@@ -128,6 +128,27 @@ with a stated reason:
 | P1 | high: core flow broken, no workaround | next patch (features: next minor) |
 | P2 | medium: has a workaround | next minor (or a minor that's already planned) |
 | P3 | low: polish, nice to have | `backlog` |
+
+### Feedback inbox (unattended intake)
+
+Feedback does not have to be pasted into a Claude session. Anything that can POST JSON (a Slack
+workflow, an email-to-webhook service, a support tool's webhook, a form) can drop it into a
+project's inbox, where it waits as `pending` until someone says "process the inbox":
+
+```bash
+neon token create slack-intake        # one per-actor token per integration (admin token needed)
+curl -s -X POST -H "Authorization: Bearer $SLACK_INTAKE_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"text": "Export button does nothing", "source": "slack", "reporter": "jane",
+       "url": "https://example.slack.com/archives/C1/p123", "external_id": "slack:C1:123"}' \
+  https://neon.example/api/v1/projects/myapp/inbox
+```
+
+`external_id` makes retries safe: the same id for the same project returns the stored item
+(200, `"created": false`) instead of a second one. The server never interprets the text; Claude
+(the `neon-feedback` skill) does the triage in the client, then records each item as
+`filed → KEY`, `merged → KEY` or `ignored (reason)`. Pair it with a scheduled Claude run (cron or
+a scheduled task saying "process the myapp inbox") for hands-off triage. `neon summary` shows
+`inbox_pending`.
 
 ## Web UI
 
@@ -151,7 +172,7 @@ see [`neon/web/AGENTS.md`](neon/web/AGENTS.md) to change it or add a page (or ha
 ## CLI
 
 ```bash
-neon summary                                    # brief, state, version, counts, urgent + most reported tickets, attention items
+neon summary                                    # brief, state, version, counts, urgent + most reported tickets, attention items, inbox_pending
 neon summary --stale-days 14                    # blocked tickets count as stale after 14 days (default 7)
 neon ticket list --status active --brief        # ongoing work (active = open,in_progress,blocked,in_review)
 neon ticket list --urgency P0,P1 -q "login"     # filter + search
@@ -162,7 +183,7 @@ neon ticket similar --text "search takes forever on big projects" [--status acti
 neon ticket list --since 7d --sort updated
 neon ticket list --status active --sort reports --brief   # most reported first (report_count DESC)
 neon ticket show APP-12 / history APP-12
-#   lists (ticket list/similar/history, updates, project/release/token list) print an aligned table
+#   lists (ticket list/similar/history, updates, inbox list, project/release/token list) print an aligned table
 #   on a terminal and JSON when piped; force either with --format table|json or NEON_FORMAT=table|json
 neon ticket create --title ... --type bug --urgency P1 --release 1.0.1   # or --json - for a full payload
 neon ticket update APP-12 --status done --fixed-in a1b2c3 --resolution "Saving large files no longer crashes"
@@ -192,6 +213,11 @@ neon release list | create 1.1.0 | update 1.1.0 --status in_progress | ship 1.1.
 neon patchnotes --version 1.1.0 [--format json] # or --since 14d
 neon patchnotes --version 1.1.0 --draft         # preview: all tickets of 1.1.0 (not wontfix/duplicate), with status
 neon patchnotes --version 1.1.0 --with-resolution  # append " — <resolution note>" to lines that have one (combines with --draft)
+neon inbox add --text "<verbatim>" [--source slack --reporter jane --link URL --external-id ID]   # --text - reads stdin
+neon inbox list [--status pending|filed|merged|ignored|resolved|all] [--sort oldest|newest] [--limit 50]
+neon inbox show 12
+neon inbox drain [--limit 20]                   # next pending items, oldest first, full text (JSON for agents)
+neon inbox resolve 12 --filed APP-31            # or --merged APP-12 / --ignored "spam" / --reopen; [--note ...]
 neon health
 neon ui [--open] [--no-token]                   # web UI link for the current project
 neon token create alice | list | rotate alice | revoke alice   # per-actor tokens (admin token only)
@@ -215,7 +241,7 @@ per-actor token (unknown or revoked → 401). The audit-log actor is derived fro
 | `GET /api/v1/meta` | enumerations for clients (types, urgencies, statuses, active/closed statuses, release statuses, link kinds, sort keys, attention kinds), server version, and the caller's `identity` |
 | `GET, POST /api/v1/projects` | list / create |
 | `GET, PATCH /api/v1/projects/{slug}` | brief, state, version, name, repo_url |
-| `GET /api/v1/projects/{slug}/summary?stale_days=7` | dashboard, plus `attention` (≤50 items `{kind, key, title, urgency, status, target_release, detail}`, sorted by urgency then kind) and `attention_counts` per kind (uncapped). Kinds: `urgent_not_started` (P0/P1 still open), `urgent_unassigned` (active P0/P1, no assignee), `stale_blocked` (blocked, no update for more than `stale_days`, 1–365, default 7), `released_target` / `cancelled_target` (active, targeting a released / cancelled release), `no_release` (active, no target release; `backlog` counts as scheduled). Closed tickets never appear; `most_reported` = top 5 active tickets with `report_count` > 1 |
+| `GET /api/v1/projects/{slug}/summary?stale_days=7` | dashboard, plus `attention` (≤50 items `{kind, key, title, urgency, status, target_release, detail}`, sorted by urgency then kind) and `attention_counts` per kind (uncapped). Kinds: `urgent_not_started` (P0/P1 still open), `urgent_unassigned` (active P0/P1, no assignee), `stale_blocked` (blocked, no update for more than `stale_days`, 1–365, default 7), `released_target` / `cancelled_target` (active, targeting a released / cancelled release), `no_release` (active, no target release; `backlog` counts as scheduled). Closed tickets never appear; `most_reported` = top 5 active tickets with `report_count` > 1; `inbox_pending` = feedback inbox items waiting for triage |
 | `GET /api/v1/projects/{slug}/events?since=&after_id=&limit=` | activity feed, oldest first. Without `after_id`: the newest `limit` (default 200, max 2000) events; `since` is inclusive (`ts >= since`). `after_id` is a cursor: only events with `id > after_id`, the *oldest* `limit` of them, so passing the last `id` you received pages forward with no gaps or repeats (also on `GET /api/v1/tickets/{key}/events`) |
 | `GET /api/v1/projects/{slug}/suggest-release?urgency=&type=` | release suggestion |
 | `GET /api/v1/projects/{slug}/patchnotes?version=\|since=&format=md\|json&include_chores=1&draft=1&with_resolution=1` | patch notes; `draft=1` (needs `version`) previews all non-wontfix/duplicate tickets of the version with their status; `with_resolution=1` appends ` — <resolution_note>` to Markdown lines that have one. JSON items include `fixed_in` and `resolution_note` |
@@ -224,6 +250,9 @@ per-actor token (unknown or revoked → 401). The audit-log actor is derived fro
 | `GET /api/v1/projects/{slug}/stats` | same filters as the ticket list (`status, urgency, type, release, component, assignee, tag, q, updated_since`): `total` and counts `by_type`, `by_urgency`, `by_status` (every value, zeros included), `by_release` (semver order, `backlog`, then `unset`), `by_component`, plus `versions` (every version known to the project, unfiltered) and `facets` (the same `type`, `urgency`, `status`, `release`, `component` counts with that dimension's own filter left out, for filter pickers) |
 | `GET /api/v1/projects/{slug}/changes?release=` | code changes recorded in tickets' `fixed_in`, newest first: pull/merge request URLs (`kind: pull_request`, `number`), else commit SHAs (`commit`), links or notes. Tickets sharing a pull request are grouped: `{id, kind, url, number, commits, raw, releases, last_at, tickets[]}` |
 | `GET /api/v1/projects/{slug}/tickets/similar?text=&status=active\|closed\|all&limit=5` | dedupe: tickets most similar to free text (any significant term may match; stopwords and 1–2 char words dropped), ranked by bm25. Each: `key, title, status, urgency, type, target_release, score` (0..1, relative to the best hit) and `matched_terms`. `limit` 1–50; empty `text` → 400 |
+| `POST /api/v1/projects/{slug}/inbox` | raw feedback intake `{"text", "source"?, "reporter"?, "url"?, "external_id"?}` → 201 item (`status: pending`, `submitted_by` = the token's actor). Idempotent on `external_id` per project: a repeat returns the stored item, 200, `"created": false`, nothing changes. Limits: `text` ≤ 20000 chars, `source`/`reporter`/`external_id` ≤ 200, `url` ≤ 2000 and http(s) only (400 otherwise; the whole body is capped by `NEON_MAX_BODY_BYTES`); at most 5000 pending items per project (429 beyond) |
+| `GET /api/v1/projects/{slug}/inbox?status=&sort=&limit=&after_id=` · `GET .../inbox/{id}` · `GET .../inbox/counts` | items `{id, project, external_id, text, source, reporter, url, status, ticket_key, note, resolution, submitted_by, resolved_by, resolved_at, created_at, updated_at}`. `status`: `pending` (default), `filed`, `merged`, `ignored` (comma list), `resolved` or `all`; `sort`: `oldest` (default for pending) or `newest`; `limit` 1–500 (default 50); `after_id` pages on from the last id. `counts` = items per status |
+| `POST /api/v1/projects/{slug}/inbox/{id}/resolve` | `{"status": "filed"\|"merged", "ticket": "KEY", "reason"?}` (ticket must exist in the same project), `{"status": "ignored", "reason": "..."}` or `{"status": "pending", "reason"?}` (reopen). `resolution` reads `filed → KEY`, `merged → KEY`, `ignored (reason)`. Repeating the current resolution is a no-op; changing a resolved item to another resolution is **409** until it is reopened. Logs `inbox_resolved` (on the ticket's history too) / `inbox_reopened` |
 | `GET, POST /api/v1/tokens` | admin token only (else 403): list per-actor tokens (no secrets) / create `{"name"}` → 201 `{name, token, created_at}`; the token is shown only once |
 | `POST /api/v1/tokens/{name}/revoke` · `POST .../rotate` | admin only: revoke (row kept) / issue a new secret (old one stops working) |
 | `GET, PATCH /api/v1/tickets/{key}` · `POST .../comments` · `GET .../events` | single ticket; GET includes `comments`, `report_count`, `reports` and `links` (`kind, key, title, status, direction`; incoming links use `blocked_by`, `has_regression`, `duplicated_by`) |
