@@ -70,6 +70,10 @@ step attention;     neon ticket create --title "Unplanned" --type bug --urgency 
 step attention-bad; [[ $(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $NEON_TOKEN" "$NEON_URL/api/v1/projects/smoke/summary?stale_days=0") == 400 ]]
 step claim;         neon ticket claim SMK-4 | grep -q '"assignee": "smoke"'
                     { neon ticket claim SMK-4 --assignee other 2>&1 || true; } | grep -q 'HTTP 409: .*claimed by smoke'
+step steal-guard;   { NEON_ACTOR=other neon ticket update SMK-4 --assignee other 2>&1 || true; } | grep -q 'HTTP 409: .*claimed by smoke'
+step steal;         NEON_ACTOR=other neon ticket update SMK-4 --assignee other --steal | grep -q '"assignee": "other"'
+                    neon ticket history SMK-4 | grep -q claim_taken_over
+                    NEON_ACTOR=other neon ticket update SMK-4 --assignee smoke | grep -q '"assignee": "smoke"'
 step tag-edit;      neon ticket update SMK-4 --add-tag a,b --add-tag c | grep -A4 '"tags"' | grep -q '"c"'
                     neon ticket update SMK-4 --remove-tag a | grep -A1 '"tags"' | grep -q '"b"'
 step if-unchanged;  { neon ticket update SMK-4 --title nope --if-unchanged 1 2>&1 || true; } | grep -q 'HTTP 409: .*has changed'

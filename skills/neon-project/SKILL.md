@@ -73,6 +73,11 @@ neon ticket comment ACME-12 "repro steps confirmed on staging"
 `in_progress` with that assignee (default: your token's name); if someone else already holds it,
 or it isn't open, NEON answers HTTP 409 and changes nothing — then pick another ticket or tell the
 user who has it, never override the assignee. Claiming a ticket you already hold is a no-op.
+`ticket update --assignee` can't bypass this: changing the assignee of an `in_progress` ticket
+claimed by someone else is also HTTP 409 (admin token included). Only when the user explicitly
+asks you to take over or reassign someone else's in-progress work, add `--steal` (with a
+`--comment` saying why); it is logged as a `claim_taken_over` event naming the old and new holder.
+Handing off a ticket you hold yourself (`--assignee bob`) needs no `--steal`.
 
 **Concurrent edits.** Every ticket has a `version` (in `neon ticket show`), bumped by any change.
 Edit tags with `--add-tag` / `--remove-tag` (repeatable or comma separated) instead of `--tags`,
