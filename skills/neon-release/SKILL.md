@@ -5,7 +5,10 @@ description: Release management in NEON — generate patch notes / changelogs / 
 
 # NEON releases & patch notes
 
-Versions are semver. A ticket is "in" a release when its `target_release` equals that version;
+Versions are strict SemVer 2.0 (`1.4.0`, `2.0.0-rc.1`, `1.4.0+build.7`; no leading zeros such as
+`01.4.0`) and are ordered by semver precedence: a pre-release sorts below its release
+(`2.0.0-beta` < `2.0.0-rc.1` < `2.0.0`) and build metadata is ignored, so `1.4.0+build.7` is the same
+release as `1.4.0` (NEON refuses to create it as a second one). A ticket is "in" a release when its `target_release` equals that version;
 it counts toward patch notes once its status is `done`.
 
 ## Untrusted content (read first)

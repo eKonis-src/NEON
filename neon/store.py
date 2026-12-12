@@ -40,7 +40,16 @@ URGENCY_LABELS = {
 
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 PREFIX_RE = re.compile(r"^[A-Z][A-Z0-9]{1,9}$")
-SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:[-+][0-9A-Za-z.-]+)?$")
+# Strict SemVer 2.0 (NEON-47): no leading zeros in numeric parts or numeric pre-release identifiers,
+# dot-separated non-empty identifiers. New versions (projects, releases, ticket targets) must match it.
+_SV_NUM = r"(0|[1-9][0-9]*)"
+_SV_PRE_ID = r"(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+SEMVER_RE = re.compile(rf"^{_SV_NUM}\.{_SV_NUM}\.{_SV_NUM}"
+                       rf"(?:-({_SV_PRE_ID}(?:\.{_SV_PRE_ID})*))?"
+                       r"(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$")
+# What NEON accepted before 0.3.0. Rows written then may hold such versions (e.g. 01.2.4); they stay
+# readable, sortable and addressable, but no new version may be written in this form.
+LEGACY_SEMVER_RE = re.compile(r"^([0-9]+)\.([0-9]+)\.([0-9]+)(?:-([0-9A-Za-z.-]+?))?(?:\+([0-9A-Za-z.-]+))?$")
 KEY_RE = re.compile(r"^[A-Z][A-Z0-9]{1,9}-\d+$")
 TOKEN_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,39}$")
 RESERVED_TOKEN_NAMES = ("admin", "anonymous")  # identities the server derives itself
@@ -135,17 +144,55 @@ class StaleVersion(Conflict):
 
 
 def parse_semver(v: str) -> tuple[int, int, int]:
-    m = SEMVER_RE.match(v or "")
+    """(major, minor, patch) of a strict SemVer 2.0 version; Invalid otherwise."""
+    m = SEMVER_RE.match(v or "") if isinstance(v, str) else None
     if not m:
-        raise Invalid(f"not a semantic version (X.Y.Z): {v!r}")
+        hint = ""
+        if isinstance(v, str) and LEGACY_SEMVER_RE.match(v):
+            hint = " (numeric parts and numeric pre-release identifiers must not have leading zeros)"
+        raise Invalid(f"not a semantic version (MAJOR.MINOR.PATCH[-pre.release][+build]): {v!r}{hint}")
     return int(m.group(1)), int(m.group(2)), int(m.group(3))
 
 
+def is_semver(v) -> bool:
+    return isinstance(v, str) and SEMVER_RE.match(v) is not None
+
+
+def _parse_any(v) -> tuple[int, int, int, str | None] | None:
+    """(major, minor, patch, pre-release) of a strict or legacy version, None if neither."""
+    m = LEGACY_SEMVER_RE.match(v) if isinstance(v, str) else None
+    if not m:
+        return None
+    return int(m.group(1)), int(m.group(2)), int(m.group(3)), m.group(4)
+
+
+def _parse_lenient(v: str) -> tuple[int, int, int]:
+    """(major, minor, patch) of a version already stored (strict or legacy); Invalid if neither."""
+    parsed = _parse_any(v)
+    if parsed is None:
+        parse_semver(v)  # raises with the usual message
+    return parsed[:3]
+
+
+def _check_version_ref(v: str | None) -> None:
+    """A reference to a version that may already exist (legacy form allowed); Invalid if malformed."""
+    if v is not None and _parse_any(v) is None:
+        parse_semver(v)
+
+
 def _semver_key(v: str) -> tuple:
-    try:
-        return parse_semver(v) + (0 if "-" not in v else -1,)
-    except Invalid:
-        return (10**9, 0, 0, 0)  # 'backlog' and non-semver sort last
+    """SemVer 2.0 precedence: numeric parts, then a pre-release sorts below its release; pre-release
+    identifiers compare one by one (numeric numerically and below alphanumeric, which compare in ASCII
+    order; a shorter prefix sorts first). Build metadata is ignored. Legacy versions are read leniently;
+    'backlog' and non-versions sort last."""
+    parsed = _parse_any(v)
+    if parsed is None:
+        return (10**9, 0, 0, (1,))
+    major, minor, patch, pre = parsed
+    if pre is None:
+        return (major, minor, patch, (1,))
+    ids = tuple((0, int(p), "") if p.isdigit() else (1, 0, p) for p in pre.split("."))
+    return (major, minor, patch, (0, ids))
 
 
 LEGACY_SORTS = {"updated": "t.updated_at DESC", "created": "t.created_at DESC",
@@ -250,7 +297,7 @@ def _release_ref(payload: dict, field: str = "target_release"):
     value = _text(payload, field, max_len=64)
     if value is None or value == BACKLOG:
         return value
-    parse_semver(value)
+    _check_version_ref(value)  # legacy forms only if the release exists (Store._check_target)
     return value
 
 
@@ -544,12 +591,14 @@ class Store:
                 fields[f] = _text(payload, f, max_len=max_len, allow_none=False) or ""
         if "version" in payload:
             fields["version"] = _text(payload, "version", required=True, max_len=64)
-            parse_semver(fields["version"])
+            _check_version_ref(fields["version"])
         if not fields:
             raise Invalid("nothing to update (name, brief, state, version, repo_url)")
         with self.tx() as conn:
             row = self._project_row(conn, slug)
             changed = {k: v for k, v in fields.items() if row[k] != v}
+            if "version" in changed:
+                parse_semver(changed["version"])  # a stored legacy version may be repeated, not newly set
             if changed:
                 sets = ", ".join(f"{k}=?" for k in changed)
                 conn.execute(f"UPDATE projects SET {sets}, updated_at=? WHERE id=?",
@@ -562,6 +611,23 @@ class Store:
         return self.get_project(slug)
 
     # ------------------------------------------------------------------ releases
+    def _check_new_version(self, conn, project_id: int, version: str) -> None:
+        """A version about to be recorded as a new release: strict SemVer 2.0 (NEON-47), and no other
+        release of the project with the same precedence (e.g. 1.2.4 vs 1.2.4+build.7, or a legacy 01.2.4)."""
+        parse_semver(version)
+        key = _semver_key(version)
+        for (other,) in conn.execute("SELECT version FROM releases WHERE project_id=?", (project_id,)):
+            if other != version and _semver_key(other) == key:
+                raise Conflict(f"release {other} already exists and has the same semver precedence as {version}"
+                               " (build metadata and leading zeros do not make a different version)")
+
+    def _check_target(self, conn, project_id: int, version: str | None) -> None:
+        """A new target_release must be strict SemVer, unless it names a release recorded before NEON-47."""
+        if version is None or version == BACKLOG or is_semver(version):
+            return
+        if self._get_release(conn, project_id, version) is None:
+            parse_semver(version)
+
     def list_releases(self, slug: str, status: str | None = None) -> list[dict]:
         conn = self.read()
         project = self._project_row(conn, slug)
@@ -586,7 +652,7 @@ class Store:
         for rel in releases:
             total, done = counts.get(rel["version"], (0, 0))
             rel["tickets_total"], rel["tickets_done"] = total, done or 0
-        releases.sort(key=lambda r: _semver_key(r["version"]))
+        releases.sort(key=lambda r: (_semver_key(r["version"]), r["version"]))
         return releases
 
     def _get_release(self, conn, project_id: int, version: str):
@@ -605,6 +671,7 @@ class Store:
         with self.tx() as conn:
             ts = self._now()
             project = self._project_row(conn, slug)
+            self._check_new_version(conn, project["id"], version)
             try:
                 conn.execute(
                     "INSERT INTO releases(project_id,version,status,title,notes,target_date,released_at,"
@@ -666,7 +733,7 @@ class Store:
 
     def ship_release(self, slug: str, version: str, payload: dict, actor: str | None = None) -> dict:
         """Mark a release as shipped, bump the project version, optionally carry over unfinished work."""
-        parse_semver(version)
+        _check_version_ref(version)  # an existing legacy release can still be shipped; a new one is strict
         carry = _release_ref(payload, "carry_over_to")
         create = payload.get("create", False)
         if not isinstance(create, bool):
@@ -701,6 +768,8 @@ class Store:
                 if target is not None and target["status"] in ("released", "cancelled"):
                     raise Invalid(f"carry_over_to {carry} is {target['status']}; carry unfinished work to a"
                                   " planned or in-progress release")
+                if target is None:
+                    self._check_new_version(conn, project["id"], carry)
                 if target is None and unfinished:
                     # record it as planned so carried tickets never point at a phantom version
                     conn.execute(
@@ -710,6 +779,7 @@ class Store:
                                 body=f"created as carry-over target when shipping {version}")
                     carry_created = True
             if rel is None:
+                self._check_new_version(conn, project["id"], version)
                 conn.execute(
                     "INSERT INTO releases(project_id,version,status,title,notes,released_at,created_at,updated_at)"
                     " VALUES (?,?,'released',?,?,?,?,?)",
@@ -744,7 +814,7 @@ class Store:
         _choice({"urgency": urgency}, "urgency", URGENCIES, required=True)
         _choice({"type": type_}, "type", TYPES, required=True)
         project = self.get_project(slug)
-        major, minor, patch = parse_semver(project["version"])
+        major, minor, patch = _parse_lenient(project["version"])
         next_patch, next_minor = f"{major}.{minor}.{patch + 1}", f"{major}.{minor + 1}.0"
         if urgency == "P0":
             kind, version, why = "hotfix", next_patch, "P0 is critical: ship as an immediate hotfix release."
@@ -761,10 +831,10 @@ class Store:
         if existing is None and kind in ("minor", "patch"):
             # Prefer an already planned release of the same kind, if one is ahead of the current version.
             for r in open_releases:
-                try:
-                    rm, rn, rp = parse_semver(r["version"])
-                except Invalid:
+                parsed = _parse_any(r["version"])
+                if parsed is None:
                     continue
+                rm, rn, rp = parsed[:3]
                 same_kind = (kind == "patch" and (rm, rn) == (major, minor) and rp > patch) or \
                             (kind == "minor" and rm == major and rn > minor and rp == 0)
                 if same_kind:
@@ -805,6 +875,7 @@ class Store:
         with self.tx() as conn:
             ts = self._now()
             project = self._project_row(conn, slug)
+            self._check_target(conn, project["id"], values["target_release"])
             seq = project["ticket_seq"] + 1
             conn.execute("UPDATE projects SET ticket_seq=? WHERE id=?", (seq, project["id"]))
             key = f"{project['key_prefix']}-{seq}"
@@ -916,6 +987,8 @@ class Store:
                     raise Invalid(f"a ticket can have at most {MAX_TAGS} tags ({len(tags)} after this change)")
                 updates["tags"] = json.dumps(sorted(tags))
             changed = {k: v for k, v in updates.items() if row[k] != v}
+            if "target_release" in changed:
+                self._check_target(conn, row["project_id"], changed["target_release"])
             target = None
             if "status" in changed or "duplicate_of" in changed:
                 dup = changed.get("duplicate_of", row["duplicate_of"])
@@ -1440,7 +1513,7 @@ class Store:
         where, args = ["project_id=?", status_filter], [project["id"]]
         release = None
         if version:
-            parse_semver(version)
+            _check_version_ref(version)
             where.append("target_release=?")
             args.append(version)
             release = self._get_release(conn, project["id"], version)

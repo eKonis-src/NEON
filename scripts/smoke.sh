@@ -57,6 +57,8 @@ step close-warn;    neon ticket create --title "No release" --type bug --urgency
 step close;         neon ticket update SMK-1 --status "done" --fixed-in abc123 --resolution "Saving works again" \
                       --comment fixed | grep -q '"warnings": \[\]'
 step release;       neon release create 1.0.1 --title "Smoke fixes" | grep -q '"planned"'
+step semver-strict; { neon release create 01.0.2 2>&1 || true; } | grep -q 'HTTP 400: .*leading zeros'
+step semver-build;  { neon release create 1.0.1+build.5 2>&1 || true; } | grep -q 'HTTP 409: .*same semver precedence'
 step ship-unknown;  { neon release ship 9.9.9 2>&1 || true; } | grep -q 'HTTP 404: release 9.9.9 not found'
 step no-bypass;     { neon release update 1.0.1 --status released 2>&1 || true; } | grep -q 'HTTP 400: .*release ship 1.0.1'
 step ship;          neon release ship 1.0.1 | grep -q '"project_version": "1.0.1"'
