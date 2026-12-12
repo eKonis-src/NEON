@@ -166,6 +166,31 @@ MIGRATIONS: dict[int, str | list[str]] = {
             UPDATE tickets SET version = old.version + 1 WHERE id = new.id;
         END""",
     ],
+    # NEON-30: raw feedback inbox. Items arrive `pending` (from Slack workflows, email-to-webhook,
+    # support tools) and an agent resolves each one: filed/merged -> ticket_key, ignored -> note.
+    # external_id makes intake idempotent per project (NULLs never collide in a UNIQUE index).
+    13: """
+    CREATE TABLE inbox_items (
+        id           INTEGER PRIMARY KEY,
+        project_id   INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        external_id  TEXT,
+        text         TEXT NOT NULL,
+        source       TEXT,
+        reporter     TEXT,
+        url          TEXT,
+        status       TEXT NOT NULL DEFAULT 'pending'
+                     CHECK (status IN ('pending','filed','merged','ignored')),
+        ticket_key   TEXT,
+        note         TEXT,
+        submitted_by TEXT,
+        resolved_by  TEXT,
+        resolved_at  TEXT,
+        created_at   TEXT NOT NULL,
+        updated_at   TEXT NOT NULL,
+        UNIQUE (project_id, external_id)
+    );
+    CREATE INDEX ix_inbox_project_status ON inbox_items(project_id, status, id);
+    """,
 }
 
 SCHEMA_VERSION = max(MIGRATIONS)

@@ -78,6 +78,13 @@ step if-match;      [[ $(curl -s -o /dev/null -w '%{http_code}' -X PATCH -H "Aut
                     curl -fsS -D - -o /dev/null -H "Authorization: Bearer $NEON_TOKEN" "$NEON_URL/api/v1/tickets/SMK-4" | grep -qi '^etag: "'
 step webhook-ship;  hooked 'smoke 1.0.1 shipped'
 step updates;       neon updates --since 1h | grep -q release_shipped
+step inbox-add;     neon inbox add --text "Export button does nothing" --source slack --external-id ev-1 | grep -q '"created": true'
+                    neon inbox add --text "retry" --external-id ev-1 | grep -q '"created": false'
+                    neon summary | grep -q '"inbox_pending": 1'
+step inbox-drain;   IID=$(neon inbox drain | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["pending_total"] == 1; print(d["items"][0]["id"])')
+step inbox-resolve; neon inbox resolve "$IID" --merged SMK-1 | grep -q '"resolution": "merged → SMK-1"'
+                    { neon inbox resolve "$IID" --ignored spam 2>&1 || true; } | grep -q 'HTTP 409'
+                    neon inbox list --status all --format table | grep -q 'merged → SMK-1'
 step token-create;  BOT=$(neon token create smoke-bot | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
 step token-actor;   NEON_TOKEN=$BOT neon ticket comment SMK-1 "via token" >/dev/null
                     neon ticket history SMK-1 | grep -q '"actor": "smoke-bot (via smoke)"'

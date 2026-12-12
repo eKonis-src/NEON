@@ -461,6 +461,30 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, self.store.events(key=key, since=q.get("since"), after_id=q.get("after_id"),
                                           limit=q.get("limit")))
 
+    # ------------------------------------------------------------- feedback inbox (NEON-30)
+    @route("POST", f"/api/v1/projects/{SEG}/inbox")
+    def inbox_add(self, slug):
+        item, created = self.store.add_inbox_item(slug, self._json_body(), self.actor)
+        self._send(201 if created else 200, {**item, "created": created})
+
+    @route("GET", f"/api/v1/projects/{SEG}/inbox")
+    def inbox_list(self, slug):
+        q = self.query
+        self._send(200, self.store.list_inbox(slug, status=q.get("status"), limit=q.get("limit"),
+                                              sort=q.get("sort"), after_id=q.get("after_id")))
+
+    @route("GET", f"/api/v1/projects/{SEG}/inbox/counts")
+    def inbox_counts(self, slug):
+        self._send(200, self.store.inbox_counts(slug))
+
+    @route("GET", f"/api/v1/projects/{SEG}/inbox/{SEG}")
+    def inbox_get(self, slug, item_id):
+        self._send(200, self.store.get_inbox_item(slug, item_id))
+
+    @route("POST", f"/api/v1/projects/{SEG}/inbox/{SEG}/resolve")
+    def inbox_resolve(self, slug, item_id):
+        self._send(200, self.store.resolve_inbox_item(slug, item_id, self._json_body(), self.actor))
+
     # ------------------------------------------------------------- api tokens (admin only)
     @route("GET", "/api/v1/tokens")
     def tokens_list(self):
