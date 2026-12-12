@@ -166,6 +166,67 @@ MIGRATIONS: dict[int, str | list[str]] = {
             UPDATE tickets SET version = old.version + 1 WHERE id = new.id;
         END""",
     ],
+    # NEON-24: snapshot of the AI's triage at creation, and `triage_corrected` events.
+    # Backfill: a ticket counts as AI-triaged if it was created with a confidence or an ai_rationale.
+    # Its original type/urgency/component/target_release/confidence are exactly reconstructible:
+    # every later change logged a ticket_updated event with the old value, so the original is the
+    # old_value of the earliest such event, else the current value. The snapshot's actor is the
+    # ticket_created actor. Past changes of those four fields by another actor (compared on the
+    # X-Neon-Actor part of "token (via actor)") are backfilled as triage_corrected events with the
+    # change's own ts and actor; release carry-over is not a correction. The version trigger is
+    # dropped around the backfill so it does not bump every ticket's version (ETag).
+    8: [
+        "ALTER TABLE tickets ADD COLUMN ai_triage TEXT",
+        "DROP TRIGGER tickets_version_au",
+        """UPDATE tickets SET ai_triage = (
+            SELECT json_object(
+                'type', COALESCE((SELECT old_value FROM events WHERE ticket_id = t.id AND kind = 'ticket_updated'
+                                  AND field = 'type' ORDER BY id LIMIT 1), t.type),
+                'urgency', COALESCE((SELECT old_value FROM events WHERE ticket_id = t.id AND kind = 'ticket_updated'
+                                     AND field = 'urgency' ORDER BY id LIMIT 1), t.urgency),
+                'component', CASE WHEN EXISTS (SELECT 1 FROM events WHERE ticket_id = t.id
+                                               AND kind = 'ticket_updated' AND field = 'component')
+                    THEN (SELECT old_value FROM events WHERE ticket_id = t.id AND kind = 'ticket_updated'
+                          AND field = 'component' ORDER BY id LIMIT 1) ELSE t.component END,
+                'target_release', CASE WHEN EXISTS (SELECT 1 FROM events WHERE ticket_id = t.id
+                                                    AND kind = 'ticket_updated' AND field = 'target_release')
+                    THEN (SELECT old_value FROM events WHERE ticket_id = t.id AND kind = 'ticket_updated'
+                          AND field = 'target_release' ORDER BY id LIMIT 1) ELSE t.target_release END,
+                'confidence', CASE WHEN EXISTS (SELECT 1 FROM events WHERE ticket_id = t.id
+                                                AND kind = 'ticket_updated' AND field = 'confidence')
+                    THEN CAST((SELECT old_value FROM events WHERE ticket_id = t.id AND kind = 'ticket_updated'
+                               AND field = 'confidence' ORDER BY id LIMIT 1) AS REAL) ELSE t.confidence END,
+                'actor', (SELECT actor FROM events WHERE ticket_id = t.id AND kind = 'ticket_created'
+                          ORDER BY id LIMIT 1)))
+          FROM tickets t WHERE t.id = tickets.id""",
+        # not AI-triaged: neither a confidence nor a rationale at creation
+        """UPDATE tickets SET ai_triage = NULL
+            WHERE json_extract(ai_triage, '$.confidence') IS NULL AND ai_rationale IS NULL""",
+        """CREATE TRIGGER tickets_version_au AFTER UPDATE ON tickets
+            WHEN new.version = old.version BEGIN
+            UPDATE tickets SET version = old.version + 1 WHERE id = new.id;
+        END""",
+        """INSERT INTO events(project_id, ticket_id, ts, actor, kind, field, old_value, new_value, body)
+        SELECT e.project_id, e.ticket_id, e.ts, e.actor, 'triage_corrected', e.field,
+               json_extract(t.ai_triage, '$.' || e.field), e.new_value,
+               'was ' || COALESCE(e.old_value, '(none)') || '; backfilled by migration'
+          FROM events e JOIN tickets t ON t.id = e.ticket_id
+         WHERE e.kind = 'ticket_updated' AND t.ai_triage IS NOT NULL
+           AND e.field IN ('type', 'urgency', 'component', 'target_release')
+           AND COALESCE(e.body, '') <> 'carried over at release'
+           AND COALESCE(CASE WHEN instr(e.actor, ' (via ') > 0 AND substr(e.actor, -1) = ')'
+                             THEN substr(e.actor, instr(e.actor, ' (via ') + 6,
+                                         length(e.actor) - instr(e.actor, ' (via ') - 6)
+                             ELSE e.actor END, '')
+            <> COALESCE(CASE WHEN instr(json_extract(t.ai_triage, '$.actor'), ' (via ') > 0
+                                  AND substr(json_extract(t.ai_triage, '$.actor'), -1) = ')'
+                             THEN substr(json_extract(t.ai_triage, '$.actor'),
+                                         instr(json_extract(t.ai_triage, '$.actor'), ' (via ') + 6,
+                                         length(json_extract(t.ai_triage, '$.actor'))
+                                         - instr(json_extract(t.ai_triage, '$.actor'), ' (via ') - 6)
+                             ELSE json_extract(t.ai_triage, '$.actor') END, '')
+         ORDER BY e.id""",
+    ],
 }
 
 SCHEMA_VERSION = max(MIGRATIONS)

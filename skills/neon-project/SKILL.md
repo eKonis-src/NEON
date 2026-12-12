@@ -65,8 +65,17 @@ neon ticket update ACME-12 --status done --fixed-in a1b2c3d \
 neon ticket update ACME-13 --status duplicate --duplicate-of ACME-12
 neon ticket update ACME-14 --status wontfix --comment "out of scope per brief"
 neon ticket update ACME-15 --urgency P1 --release 1.4.1 --rationale "customer escalation"
+neon ticket update ACME-16 --type bug --urgency P1 --correction   # the user corrects the AI's triage
 neon ticket comment ACME-12 "repro steps confirmed on staging"
 ```
+
+**Triage corrections.** Tickets filed by an agent have an `ai_triage` snapshot. Changing their
+`type`, `urgency`, `component` or `target_release` logs a `triage_corrected` event when the change
+comes from another agent than the one that triaged it. Since you are usually that agent, pass
+`--correction` when the *user* tells you the classification was wrong ("APP-16 is really a P1
+bug"), so it is measured; pass `--no-correction` for routine re-planning that isn't a triage
+mistake (moving work to another release for capacity reasons). Your own re-triage (e.g. after new
+reports) needs neither.
 
 **Starting work: claim, don't just update.** Several agents may pick up the same ticket at once.
 `neon ticket claim ACME-12 [--assignee alice]` atomically moves an open, unassigned ticket to

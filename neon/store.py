@@ -93,6 +93,26 @@ def _sig(x: float) -> float:
 
 NOTIFY_TICKET_FIELDS = ("title", "type", "urgency", "status", "target_release")
 
+# NEON-24: the AI's triage, snapshotted at creation (`ai_triage`), and the fields whose later change
+# by someone else is a `triage_corrected` event. Confidence buckets for triage stats: [low, high).
+TRIAGE_FIELDS = ("type", "urgency", "component", "target_release")
+CONFIDENCE_BUCKETS = (("0.0-0.5", 0.0, 0.5), ("0.5-0.7", 0.5, 0.7), ("0.7-0.9", 0.7, 0.9), ("0.9-1.0", 0.9, 1.01))
+_VIA_RE = re.compile(r"^.*? \(via (.+)\)$")
+
+
+def actor_agent(actor: str | None) -> str:
+    """Who actually acted: the X-Neon-Actor part of "token (via actor)", else the actor itself.
+    "ubuntu (via claude)" and "claude" are the same agent; "ubuntu (via cli:ubuntu)" is another."""
+    m = _VIA_RE.match(actor or "")
+    return m.group(1) if m else (actor or "")
+
+
+def _bool(payload: dict, field: str) -> bool | None:
+    value = payload.get(field)
+    if value is None or isinstance(value, bool):
+        return value
+    raise Invalid(f"'{field}' must be a boolean")
+
 PATCHNOTE_SECTIONS = [
     ("security", "Security"),
     ("feature", "New features"),
@@ -325,6 +345,8 @@ def _row(row: sqlite3.Row | None) -> dict | None:
     d = dict(row)
     if "tags" in d and isinstance(d["tags"], str):
         d["tags"] = json.loads(d["tags"])
+    if isinstance(d.get("ai_triage"), str):
+        d["ai_triage"] = json.loads(d["ai_triage"])
     d.pop("ticket_seq", None)
     return d
 
@@ -802,6 +824,10 @@ class Store:
         }
         if values["status"] == "duplicate" and not values["duplicate_of"]:
             raise Invalid("status 'duplicate' requires 'duplicate_of' (the ticket this one duplicates)")
+        # NEON-24: a ticket created with a confidence or a rationale was triaged by an agent
+        if values["confidence"] is not None or values["ai_rationale"]:
+            values["ai_triage"] = json.dumps({**{f: values[f] for f in TRIAGE_FIELDS},
+                                              "confidence": values["confidence"], "actor": actor})
         with self.tx() as conn:
             ts = self._now()
             project = self._project_row(conn, slug)
@@ -901,6 +927,7 @@ class Store:
         if if_match is not None:
             expected = if_match if expected is None else expected & if_match
         comment = _text(payload, "comment", max_len=20000)
+        correction = _bool(payload, "triage_correction")
         if not updates and not comment and add_tags is None and remove_tags is None:
             raise Invalid("nothing to update")
         with self.tx() as conn:
@@ -938,6 +965,7 @@ class Store:
                     long = k in ("description", "ai_rationale", "resolution_note")
                     self._event(conn, row["project_id"], "ticket_updated", actor, ticket_id=row["id"], field=k,
                                 old=None if long else row[k], new=None if long else v)
+                self._triage_corrections(conn, row, changed, actor, correction)
                 if target is not None:
                     self._duplicate_linked(conn, target, row["key"], actor)
                 if "duplicate_of" in changed:
@@ -952,6 +980,81 @@ class Store:
                 conn.execute("UPDATE tickets SET updated_at=? WHERE id=?", (ts, row["id"]))
                 self._event(conn, row["project_id"], "comment", actor, ticket_id=row["id"], body=comment)
         return _with_warnings(self.get_ticket(key))
+
+    def _triage_corrections(self, conn, row, changed: dict, actor: str | None, correction: bool | None):
+        """NEON-24: log `triage_corrected` (old_value = the AI's original value, new_value = the new
+        one) for each triage field changed on an AI-triaged ticket by another agent than the one that
+        triaged it. `correction` (payload `triage_correction`) overrides: True always logs (a user's
+        correction relayed by the triaging agent itself), False never (e.g. routine re-planning)."""
+        if not row["ai_triage"] or correction is False:
+            return
+        ai = json.loads(row["ai_triage"])
+        if correction is None and actor_agent(actor) == actor_agent(ai.get("actor")):
+            return
+        for f in TRIAGE_FIELDS:
+            if f in changed:
+                self._event(conn, row["project_id"], "triage_corrected", actor, ticket_id=row["id"], field=f,
+                            old=ai.get(f), new=changed[f], body=f"was {row[f] if row[f] is not None else '(none)'}")
+
+    def triage_stats(self, slug: str, since: str | None = None) -> dict:
+        """NEON-24: how often the AI's triage stood. A field counts as corrected when its latest
+        `triage_corrected` event set a value other than the AI's (a correction back to the AI's value
+        is not one). AI-triaged tickets created since `since`, excluding those closed as duplicate."""
+        conn = self.read()
+        project = self._project_row(conn, slug)
+        q = ("SELECT id, ai_triage FROM tickets WHERE project_id=? AND ai_triage IS NOT NULL"
+             " AND status<>'duplicate'")
+        args: list = [project["id"]]
+        if since:
+            q += " AND created_at>=?"
+            args.append(since)
+        tickets = {r["id"]: json.loads(r["ai_triage"]) for r in conn.execute(q, args)}
+        last: dict[tuple[int, str], str | None] = {}
+        for r in conn.execute("SELECT e.ticket_id, e.field, e.new_value FROM events e JOIN tickets t"
+                              " ON t.id=e.ticket_id WHERE t.project_id=? AND e.kind='triage_corrected'"
+                              " ORDER BY e.id", (project["id"],)):
+            if r["ticket_id"] in tickets:
+                last[(r["ticket_id"], r["field"])] = r["new_value"]
+
+        def norm(v):
+            return "" if v is None else str(v)
+
+        rows = []
+        for tid, ai in tickets.items():
+            wrong = {f for f in TRIAGE_FIELDS if (tid, f) in last and norm(last[(tid, f)]) != norm(ai.get(f))}
+            rows.append((ai, wrong))
+
+        def summarise(items) -> dict:
+            n = len(items)
+            ok = sum(1 for _, wrong in items if not wrong)
+            fields = {}
+            for f in TRIAGE_FIELDS:
+                c = sum(1 for _, wrong in items if f in wrong)
+                fields[f] = {"corrected": c, "accuracy": round((n - c) / n, 3) if n else None}
+            return {"tickets": n, "fully_correct": ok, "accuracy": round(ok / n, 3) if n else None,
+                    "fields": fields}
+
+        def bucket(c) -> str:
+            if c is None:
+                return "none"
+            return next(label for label, lo, hi in CONFIDENCE_BUCKETS if lo <= c < hi)
+
+        by_type = {t: summarise([r for r in rows if r[0].get("type") == t]) for t in TYPES}
+        by_conf = {label: summarise([r for r in rows if bucket(r[0].get("confidence")) == label])
+                   for label in [b[0] for b in CONFIDENCE_BUCKETS] + ["none"]}
+        pairs: dict[tuple, int] = {}
+        for (tid, f), new in last.items():
+            if norm(new) != norm(tickets[tid].get(f)):
+                k = (f, tickets[tid].get(f), new)
+                pairs[k] = pairs.get(k, 0) + 1
+        common = [{"field": f, "from": a, "to": b, "count": n}
+                  for (f, a, b), n in sorted(pairs.items(), key=lambda kv: (-kv[1], kv[0][0], str(kv[0][1]),
+                                                                           str(kv[0][2])))[:10]]
+        overall = summarise(rows)
+        return {"project": slug, "since": since, **overall,
+                "by_type": {t: s for t, s in by_type.items() if s["tickets"]},
+                "by_confidence": {b: s for b, s in by_conf.items() if s["tickets"]},
+                "common_corrections": common}
 
     def claim_ticket(self, key: str, payload: dict, actor: str | None = None, *,
                      if_match: set[int] | None = None) -> dict:

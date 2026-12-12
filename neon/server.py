@@ -384,6 +384,10 @@ class Handler(BaseHTTPRequestHandler):
     def tickets_stats(self, slug):
         self._send(200, self.store.ticket_stats(slug, self.query))
 
+    @route("GET", f"/api/v1/projects/{SEG}/triage/stats")
+    def triage_stats(self, slug):
+        self._send(200, self.store.triage_stats(slug, since=self.query.get("since")))
+
     @route("GET", f"/api/v1/projects/{SEG}/changes")
     def project_changes(self, slug):
         self._send(200, self.store.changes(slug, release=self.query.get("release")))

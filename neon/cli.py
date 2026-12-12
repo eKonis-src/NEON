@@ -179,6 +179,12 @@ def build_parser() -> argparse.ArgumentParser:
                             help="add tag(s) without resending the list (repeatable, or comma separated)")
             tp.add_argument("--remove-tag", action="append", metavar="TAG",
                             help="remove tag(s) without resending the list (repeatable, or comma separated)")
+            cg = tp.add_mutually_exclusive_group()
+            cg.add_argument("--correction", dest="triage_correction", action="store_const", const=True,
+                            help="record changed type/urgency/component/release as a correction of the AI's"
+                            " triage even though you are the agent that triaged it (the user said so)")
+            cg.add_argument("--no-correction", dest="triage_correction", action="store_const", const=False,
+                            help="never record this change as a triage correction (e.g. routine re-planning)")
         tp.add_argument("--title")
         tp.add_argument("--description")
         tp.add_argument("--feedback", help="the original, verbatim feedback")
@@ -248,6 +254,11 @@ def build_parser() -> argparse.ArgumentParser:
     up.add_argument("--after-event", type=int, metavar="ID",
                     help="only events after this event id, oldest first (cursor: pass the last id you saw)")
     up.add_argument("--limit", type=int)
+
+    tr = sub.add_parser("triage", help="AI triage accuracy").add_subparsers(dest="action", required=True)
+    trs = tr.add_parser("stats", help="how often the AI's type/urgency/component/release stood, per field,"
+                                      " per type and per confidence bucket")
+    trs.add_argument("--since", help="tickets created since: 30d, 2w, ISO date (default: all)")
 
     sr = sub.add_parser("suggest-release", help="semver-based release suggestion")
     sr.add_argument("--urgency", required=True, choices=["P0", "P1", "P2", "P3"])
@@ -353,7 +364,8 @@ def run(argv=None) -> object:
         return c.request("PATCH", f"/api/v1/projects/{need_project(args.slug)}", body)
     if cmd == "ticket":
         if action in ("create", "update"):
-            body = _payload(args, {**TICKET_FIELDS, "comment": "comment", "expect_version": "expected_version"})
+            body = _payload(args, {**TICKET_FIELDS, "comment": "comment", "expect_version": "expected_version",
+                                   "triage_correction": "triage_correction"})
             if action == "create":
                 return c.request("POST", f"/api/v1/projects/{need_project()}/tickets", body)
             for arg, field in (("add_tag", "add_tags"), ("remove_tag", "remove_tags")):
@@ -395,6 +407,9 @@ def run(argv=None) -> object:
         since = args.since or (None if cursor is not None else "24h")
         return c.request("GET", f"/api/v1/projects/{need_project()}/events",
                          query={"since": parse_since(since), "after_id": cursor, "limit": args.limit})
+    if cmd == "triage":
+        return c.request("GET", f"/api/v1/projects/{need_project()}/triage/stats",
+                         query={"since": parse_since(args.since)})
     if cmd == "suggest-release":
         return c.request("GET", f"/api/v1/projects/{need_project()}/suggest-release",
                          query={"urgency": args.urgency, "type": args.type})

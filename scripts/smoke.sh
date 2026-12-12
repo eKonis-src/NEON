@@ -91,4 +91,9 @@ step probe;         python3 -m neon.health --url "$NEON_URL" >/dev/null
 step metrics-auth;  [[ $(curl -s -o /dev/null -w '%{http_code}' "$NEON_URL/metrics") == 401 ]]
 step metrics;       curl -fsS -H "Authorization: Bearer $NEON_METRICS_TOKEN" "$NEON_URL/metrics" | grep -q 'neon_tickets{project="smoke"'
 step webhook-metrics; curl -fsS -H "Authorization: Bearer $NEON_METRICS_TOKEN" "$NEON_URL/metrics" | grep -q 'neon_webhooks_total{result="delivered"} 3'   # P1 create, ship, reship
+step triage-snap;   TRI=$(neon ticket create --title "Slow export" --type bug --urgency P3 --confidence 0.7 --rationale r \
+                      | python3 -c 'import json,sys; t=json.load(sys.stdin); assert t["ai_triage"]["urgency"] == "P3"; print(t["key"])')
+step triage-fix;    neon --actor smoke-human ticket update "$TRI" --urgency P2 >/dev/null
+                    neon ticket history "$TRI" | grep -q triage_corrected
+step triage-stats;  neon triage stats --since 1h | grep -q '"accuracy": 0.0'
 echo "smoke OK"
