@@ -179,6 +179,9 @@ def build_parser() -> argparse.ArgumentParser:
                             help="add tag(s) without resending the list (repeatable, or comma separated)")
             tp.add_argument("--remove-tag", action="append", metavar="TAG",
                             help="remove tag(s) without resending the list (repeatable, or comma separated)")
+            tp.add_argument("--steal", action="store_true",
+                            help="allow changing the assignee of an in_progress ticket claimed by someone"
+                            " else (otherwise HTTP 409); recorded as claim_taken_over")
         tp.add_argument("--title")
         tp.add_argument("--description")
         tp.add_argument("--feedback", help="the original, verbatim feedback")
@@ -359,6 +362,8 @@ def run(argv=None) -> object:
             for arg, field in (("add_tag", "add_tags"), ("remove_tag", "remove_tags")):
                 if getattr(args, arg):
                     body[field] = [t.strip() for v in getattr(args, arg) for t in v.split(",") if t.strip()]
+            if args.steal:
+                body["force"] = True
             return c.request("PATCH", f"/api/v1/tickets/{_q(args.key)}", body)
         if action == "show":
             return c.request("GET", f"/api/v1/tickets/{_q(args.key)}")
