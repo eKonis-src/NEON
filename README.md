@@ -9,7 +9,7 @@ going on, what changed, or for patch notes.
 - **Zero dependencies**: Python 3.10+ standard library and SQLite (WAL mode, FTS5 for ticket search: included in the python.org, Debian/Ubuntu and GitHub Actions builds). No pip install.
 - **Robust**: transactional writes, append-only audit log, schema migrations, systemd watchdog,
   health-probe timer that restarts the service, and integrity-checked backups every 6h with retention.
-- **Agent-first**: JSON everywhere, a `neon` CLI built for tool use, and four Claude skills.
+- **Agent-first**: JSON everywhere, a `neon` CLI built for tool use, and five Claude skills.
 
 ```
  feedback ──▶ Claude session ──(neon-feedback skill)──▶ neon CLI ──HTTP+token──▶ neon server ──▶ SQLite (WAL)
@@ -245,6 +245,16 @@ machine set up with `install.sh --client` (see [Add a collaborator](#add-a-colla
 | `neon-status` | "What's ongoing on myapp?", "Any updates since Monday?", "What's in 1.4.0?", "Status of APP-12" |
 | `neon-release` | "Write the patch notes for 1.4.0", "Ship 1.4.0 and move what's left to 1.4.1" |
 | `neon-project` | "Update the project state: we're in freeze", "Close APP-12, fixed in a1b2c3", "APP-15 is a duplicate of APP-9" |
+| `neon-work` | "Work on APP-12", "Fix APP-7 and close it when done", "Start agents on the 1.4.0 tickets" |
+
+`neon-work` hands tickets to Claude coding agents. For one ticket or every active ticket of a
+release it claims the ticket, gives the agent `neon ticket brief KEY` as its task, and picks a
+subagent (small, well-scoped tickets) or a separate Claude Code session (large or multi-component
+ones), stating why. Release runs are ordered by urgency and `blocks` links, tickets touching the same
+component run one after another, and the plan is shown for your OK first. Each ticket gets its own
+branch and PR, with `fixed_in` set to the PR URL and the status from the project's
+`completion_status` setting (`in_review` by default; "...and close it when done" overrides it for
+that one ticket, never for a whole release). It ends with a roll-up table.
 
 What triage produces for each ticket: `type` (bug, feature, improvement, performance, security,
 docs, chore, question), `urgency` (P0–P3), `target_release` (a version or `backlog`),
@@ -579,7 +589,7 @@ existing one. Migrations run automatically at startup.
 ```
 neon/web/    web UI: index.html · css/ · js/ (api, router, pages/, components/) · AGENTS.md (how to change it)
 neon/        server.py (HTTP) · store.py (logic) · brief.py (agent task briefs) · db.py (schema) · cli.py · client_setup.py · backup.py · health.py · config.py · webhooks.py
-skills/      neon-feedback · neon-status · neon-release · neon-project   (Claude skills)
+skills/      neon-feedback · neon-status · neon-release · neon-project · neon-work   (Claude skills)
 deploy/      systemd units · neon.env.example · caddy/Caddyfile (TLS reverse proxy)
 scripts/     install.sh · smoke.sh
 tests/       test_neon.py
