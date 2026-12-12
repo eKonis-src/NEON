@@ -55,6 +55,10 @@ pages from reading the API or `/metrics`.
   nginx sends `127.0.0.1:6366` unless you set `proxy_set_header Host $host`), set
   `NEON_ALLOWED_HOSTS` to the public host name to turn it on. Origin / Content-Type checks are not
   needed there: browsers never attach the bearer token to cross-site requests.
+The CLI protects the token on the way: it never forwards `Authorization` when a redirect leaves the
+configured host or downgrades `https://` to `http://` (a same-host `http://` -> `https://` upgrade
+keeps it), and it warns on stderr when `url` is plain `http://` to a non-loopback host
+(`NEON_ALLOW_HTTP=1` silences the warning, e.g. on a trusted VPN).
 
 Then register your project (or ask Claude to do it with the `neon-project` skill):
 
