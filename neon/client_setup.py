@@ -25,7 +25,7 @@ from .config import parse_flag, parse_public_url
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # Only the client side of the package is installed: no server, store, database or backup code.
-CLIENT_MODULES = ("__init__.py", "cli.py", "config.py", "table.py", "client_setup.py")
+CLIENT_MODULES = ("__init__.py", "cli.py", "config.py", "table.py", "client_setup.py", "mcp.py")
 
 
 def fail(msg: str) -> SystemExit:
