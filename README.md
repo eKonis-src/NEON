@@ -205,6 +205,9 @@ then `~/.config/neon/config.json`.
 All JSON. `/api/v1/*` requires `Authorization: Bearer <token>`: the admin token or an active
 per-actor token (unknown or revoked → 401). The audit-log actor is derived from the token
 (`admin` or the token's name). A differing `X-Neon-Actor` header is added as `<name> (via <header>)`.
+Request bodies must be sent with `Content-Length`: a request with `Transfer-Encoding` gets
+**411** (chunked) or **501** (other encodings), and several `Content-Length` headers get 400; the
+connection is closed in both cases, so leftover body bytes are never parsed as another request.
 
 | method & path | |
 |---|---|
