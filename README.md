@@ -329,7 +329,10 @@ POSTed as JSON. Slack shows `text`, and other receivers can use the structured `
                      "status": "open", "target_release": "0.2.1"}}}
 ```
 
-`ticket_urgency_changed` adds `"previous_urgency": "P2"`, and `release_shipped` carries
+In `text`, user-provided values such as titles are escaped for Slack mrkdwn (`&` → `&amp;`, `<` → `&lt;`,
+`>` → `&gt;`), so a title like `<!channel>` or `<https://evil|click>` shows literally instead of pinging the
+channel or rendering a disguised link. The `neon` object carries the raw values; escape them yourself if
+your receiver renders markup. `ticket_urgency_changed` adds `"previous_urgency": "P2"`, and `release_shipped` carries
 `"release": {"version": "0.2.1", "title": "..."}` instead of `ticket`. Deliveries run on a
 background thread after the write is committed, so a slow or dead receiver never delays the
 API. Each delivery is retried 3 times (after 0.5s, 2s and 5s) on connection errors, 5xx and 429,
