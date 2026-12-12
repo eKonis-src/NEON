@@ -570,6 +570,10 @@ class Handler(BaseHTTPRequestHandler):
             body["assignee"] = self.caller
         self._conditional(self.store.claim_ticket, key, body, self.actor, caller=self.caller)
 
+    @route("POST", f"/api/v1/tickets/{SEG}/unclaim")
+    def ticket_unclaim(self, key):
+        self._conditional(self.store.unclaim_ticket, key, self._json_body(), self.actor, caller=self.caller)
+
     @route("POST", f"/api/v1/tickets/{SEG}/comments")
     def ticket_comment(self, key):
         self._send(201, self.store.add_comment(key, self._json_body().get("body"), self.actor))
