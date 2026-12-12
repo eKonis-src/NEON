@@ -252,6 +252,8 @@ def build_parser() -> argparse.ArgumentParser:
     sr = sub.add_parser("suggest-release", help="semver-based release suggestion")
     sr.add_argument("--urgency", required=True, choices=["P0", "P1", "P2", "P3"])
     sr.add_argument("--type", required=True)
+    sr.add_argument("--include-prereleases", action="store_true",
+                    help="also consider planned pre-releases (e.g. 2.1.0-rc.1); skipped by default")
 
     # releases
     r = sub.add_parser("release", help="manage releases").add_subparsers(dest="action", required=True)
@@ -397,7 +399,8 @@ def run(argv=None) -> object:
                          query={"since": parse_since(since), "after_id": cursor, "limit": args.limit})
     if cmd == "suggest-release":
         return c.request("GET", f"/api/v1/projects/{need_project()}/suggest-release",
-                         query={"urgency": args.urgency, "type": args.type})
+                         query={"urgency": args.urgency, "type": args.type,
+                                "include_prereleases": "1" if args.include_prereleases else None})
     if cmd == "release":
         base = f"/api/v1/projects/{need_project()}/releases"
         if action == "list":

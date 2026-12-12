@@ -125,9 +125,14 @@ with a stated reason:
 | urgency | meaning | default release |
 |---------|---------|-----------------|
 | P0 | critical: outage, data loss, security | hotfix (next patch, now) |
-| P1 | high: core flow broken, no workaround | next patch (features: next minor) |
+| P1 | high: core flow broken, no workaround | fixes (bug, security, performance, docs, chore): next patch; feature, improvement, question: next minor |
 | P2 | medium: has a workaround | next minor (or a minor that's already planned) |
 | P3 | low: polish, nice to have | `backlog` |
+
+A release of the same kind that is already planned ahead of the current version is preferred.
+Planned pre-releases (`2.1.0-rc.1`) are never suggested unless you pass `--include-prereleases`
+(`include_prereleases=1`); the response lists them in `skipped_prereleases`, and the `reasoning`
+names the urgency and type it was given.
 
 ## Web UI
 
@@ -179,7 +184,7 @@ neon ticket report APP-12 --feedback "<verbatim>" --source email --reporter bob 
                                                 # --feedback - reads the feedback from stdin
 neon updates --since 24h                        # audit-log activity feed, one line per event on a terminal
 neon updates --after-event 1234                 # events after id 1234, oldest first (gap-free polling cursor)
-neon suggest-release --urgency P2 --type feature
+neon suggest-release --urgency P2 --type feature [--include-prereleases]   # pre-releases are skipped by default
 neon release list | create 1.1.0 | update 1.1.0 --status in_progress | ship 1.1.0 --carry-over-to 1.1.1
                                                 # ship needs an existing release (404 otherwise); --create to make it on the fly
 #   ship refuses (409) while active tickets still target the release: --carry-over-to moves them,
@@ -221,7 +226,7 @@ per-actor token (unknown or revoked → 401). The audit-log actor is derived fro
 | `GET, PATCH /api/v1/projects/{slug}` | brief, state, version, name, repo_url |
 | `GET /api/v1/projects/{slug}/summary?stale_days=7` | dashboard, plus `attention` (≤50 items `{kind, key, title, urgency, status, target_release, detail}`, sorted by urgency then kind) and `attention_counts` per kind (uncapped). Kinds: `urgent_not_started` (P0/P1 still open), `urgent_unassigned` (active P0/P1, no assignee), `stale_blocked` (blocked, no update for more than `stale_days`, 1–365, default 7), `released_target` / `cancelled_target` (active, targeting a released / cancelled release), `no_release` (active, no target release; `backlog` counts as scheduled). Closed tickets never appear; `most_reported` = top 5 active tickets with `report_count` > 1 |
 | `GET /api/v1/projects/{slug}/events?since=&after_id=&limit=` | activity feed, oldest first. Without `after_id`: the newest `limit` (default 200, max 2000) events; `since` is inclusive (`ts >= since`). `after_id` is a cursor: only events with `id > after_id`, the *oldest* `limit` of them, so passing the last `id` you received pages forward with no gaps or repeats (also on `GET /api/v1/tickets/{key}/events`) |
-| `GET /api/v1/projects/{slug}/suggest-release?urgency=&type=` | release suggestion |
+| `GET /api/v1/projects/{slug}/suggest-release?urgency=&type=&include_prereleases=1` | release suggestion: `suggested_release`, `kind` (hotfix/patch/minor/backlog), `reasoning`, `release_exists`/`release_status`, `planned_releases`, `skipped_prereleases` (planned pre-releases not considered unless `include_prereleases=1`) |
 | `GET /api/v1/projects/{slug}/patchnotes?version=\|since=&format=md\|json&include_chores=1&draft=1&with_resolution=1` | patch notes; `draft=1` (needs `version`) previews all non-wontfix/duplicate tickets of the version with their status; `with_resolution=1` appends ` — <resolution_note>` to Markdown lines that have one. JSON items include `fixed_in` and `resolution_note` |
 | `GET, POST /api/v1/projects/{slug}/releases` · `PATCH .../releases/{v}` · `POST .../releases/{v}/ship` | releases (`status: released` only via `.../ship`; POST/PATCH with it → 400; PATCH out of `released` needs `"reopen": true`, else 409) |
 | `GET, POST /api/v1/projects/{slug}/tickets` | filters: `status, urgency, type, release, component, assignee, tag, q, updated_since, sort, limit`. `q` is a full-text search (FTS5, porter stemming) over title, description, raw_feedback, component and tags, every word must match (or equal a ticket key); with `q` results are ordered by relevance (`sort=relevance`, the default then) and carry a `score` (bm25, higher = better); `sort=relevance\|urgency\|updated\|created\|reports` (reports = most reported first), or a comma-separated multi-key order over `release, urgency, status, type, created, updated, reports, key` (natural order: earliest version first with `backlog` then no version last, most urgent, workflow order, A–Z, newest, most reported, lowest key; prefix `-` to reverse), e.g. `sort=release,urgency`. `release` takes several comma-separated values; besides versions: `backlog`, `unset` (no target) and `none`/`unscheduled` (either). `updated_since` is inclusive (`updated_at >= updated_since`), see *Polling for changes* |

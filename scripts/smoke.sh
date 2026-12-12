@@ -41,6 +41,10 @@ step webhook;       hooked 'P1 bug SMK-1: Crash on save'
 step search;        neon ticket list -q "saving" | grep -q '"score"'
 step similar;       echo "the app crashes when saving" | neon ticket similar --text - | grep -q '"matched_terms"'
 step suggest;      neon suggest-release --urgency P2 --type feature | grep -q '"1.1.0"'
+step suggest-pre;  neon release create 1.2.0-rc.1 >/dev/null
+                    neon suggest-release --urgency P2 --type bug | grep -q '"suggested_release": "1.1.0"'
+                    neon suggest-release --urgency P2 --type bug --include-prereleases | grep -q '"suggested_release": "1.2.0-rc.1"'
+                    neon release update 1.2.0-rc.1 --status cancelled >/dev/null
 step dup-missing;   { neon ticket create --title "Dupe" --type bug --urgency P2 --status duplicate --duplicate-of SMK-99 2>&1 || true; } | grep -q 'HTTP 400: .*SMK-99 does not exist'
 step dup-backref;   neon ticket create --title "Crash when saving" --type bug --urgency P2 --status duplicate --duplicate-of smk-1 | grep -q '"duplicate_of": "SMK-1"'
 neon ticket history SMK-1 | grep -q 'SMK-2 marked as duplicate of this ticket'
