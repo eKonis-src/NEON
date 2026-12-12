@@ -72,7 +72,7 @@ _TOKEN_RE = re.compile(r"[^\W_]+")
 
 def _fts_phrase(term: str) -> str:
     """Quote free text as one FTS5 phrase so it can never be parsed as query syntax."""
-    return '"' + term.replace('"', '""') + '"'
+    return '"' + term.replace("\x00", " ").replace('"', '""') + '"'
 
 
 def _significant_terms(text: str, cap: int = 64) -> list[str]:

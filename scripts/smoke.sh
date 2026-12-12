@@ -93,6 +93,9 @@ step chunked-411;   [[ $(echo '{"title":"x"}' | curl -s -o /dev/null -w '%{http_
                       -H 'Content-Type: application/json' -H 'Transfer-Encoding: chunked' --data-binary @- "$NEON_URL/api/v1/projects/smoke/tickets") == 411 ]]
 step host-421;      [[ $(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example' "$NEON_URL/healthz") == 421 ]]
                     [[ $(curl -s -o /dev/null -w '%{http_code}' -H 'Host: neon.smoke.test' "$NEON_URL/healthz") == 200 ]]
+step nul-400;       [[ $(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $NEON_TOKEN" "$NEON_URL/api/v1/projects/smoke/tickets?q=a%00b") == 400 ]]
+                    [[ $(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $NEON_TOKEN" -H 'Content-Type: application/json' \
+                      -d '{"title":"x \ud800","type":"bug","urgency":"P3"}' "$NEON_URL/api/v1/projects/smoke/tickets") == 400 ]]
 step metrics-auth;  [[ $(curl -s -o /dev/null -w '%{http_code}' "$NEON_URL/metrics") == 401 ]]
 step metrics;       curl -fsS -H "Authorization: Bearer $NEON_METRICS_TOKEN" "$NEON_URL/metrics" | grep -q 'neon_tickets{project="smoke"'
 step webhook-metrics; curl -fsS -H "Authorization: Bearer $NEON_METRICS_TOKEN" "$NEON_URL/metrics" | grep -q 'neon_webhooks_total{result="delivered"} 3'   # P1 create, ship, reship

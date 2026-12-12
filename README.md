@@ -223,6 +223,9 @@ per-actor token (unknown or revoked → 401). The audit-log actor is derived fro
 Request bodies must be sent with `Content-Length`: a request with `Transfer-Encoding` gets
 **411** (chunked) or **501** (other encodings), and several `Content-Length` headers get 400; the
 connection is closed in both cases, so leftover body bytes are never parsed as another request.
+Text is validated before it is stored: a NUL byte (in the body, query string or path) or a lone UTF-16
+surrogate (`"\ud800"`) anywhere in a JSON body → 400 (`invalid character ... NUL byte` /
+`invalid unicode ...`); other control characters except tab, newline and carriage return are stripped.
 
 | method & path | |
 |---|---|

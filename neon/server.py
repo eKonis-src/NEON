@@ -77,6 +77,26 @@ class MisdirectedRequest(NeonError):
 
 
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+SURROGATE_RE = re.compile("[\ud800-\udfff]")
+CONTROL_RE = re.compile("[\x01-\x08\x0b\x0c\x0e-\x1f\x7f]")  # C0 controls and DEL, not \t \n \r
+
+
+def clean_json(value, where: str = "body"):
+    """Validate every string in a parsed JSON body (NEON-64): a lone UTF-16 surrogate ("\\ud800",
+    which can't be stored as UTF-8) or a NUL byte → 400; other control characters (except tab,
+    newline, carriage return) are stripped, so they never reach stored text."""
+    if isinstance(value, str):
+        if SURROGATE_RE.search(value):
+            raise NeonError(f"invalid unicode in {where}: lone UTF-16 surrogate")
+        if "\x00" in value:
+            raise NeonError(f"invalid character in {where}: NUL byte")
+        return CONTROL_RE.sub("", value)
+    if isinstance(value, list):
+        return [clean_json(v, where) for v in value]
+    if isinstance(value, dict):
+        return {clean_json(k, "a field name"): clean_json(v, f"'{k}'" if isinstance(k, str) else where)
+                for k, v in value.items()}
+    return value
 
 
 ETAG_RE = re.compile(r'^(?:W/)?"?(\d+)"?$')
@@ -157,7 +177,7 @@ class Handler(BaseHTTPRequestHandler):
             raise NeonError("request body is not valid JSON") from None
         if not isinstance(body, dict):
             raise NeonError("request body must be a JSON object")
-        return body
+        return clean_json(body)
 
     def _bearer(self) -> str:
         header = self.headers.get("Authorization", "")
@@ -236,6 +256,8 @@ class Handler(BaseHTTPRequestHandler):
             if self._reject_framing():
                 return
             self._check_browser_safety(method)
+            if any("\x00" in k or "\x00" in v for k, v in self.query.items()) or "\x00" in unquote(path):
+                raise NeonError("invalid character in URL: NUL byte")  # NEON-64
             for m, pattern, name in ROUTES:
                 match = pattern.match(path)
                 if match and m == method:
