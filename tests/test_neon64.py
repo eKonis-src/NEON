@@ -39,6 +39,8 @@ BODIES = {
     "ticket_link": {"to": "APP-2", "kind": "relates"},
     "ticket_unlink": {"to": "APP-2", "kind": "relates"},
     "ticket_report": {"feedback": "f", "source": "s", "reporter": "r"},
+    "inbox_add": {"text": "t", "source": "s", "reporter": "r", "url": "https://x", "external_id": "e"},
+    "inbox_resolve": {"status": "ignored", "reason": "r"},
     "tokens_create": {"name": "bot"},
     "token_revoke": {},
     "token_rotate": {},
@@ -150,6 +152,7 @@ class TestFuzz(HTTPCase):
             if method == "GET":
                 continue
             segs = iter(["app", "1.0.0"] if "releases" in pattern.pattern else
+                        ["app", "1"] if "/inbox/" in pattern.pattern else
                         ["APP-1"] if "/tickets/" in pattern.pattern and "projects" not in pattern.pattern else
                         ["bot"] if "tokens/" in pattern.pattern else ["app"])
             path = re.sub(r"\(\[\^/\]\+\)", lambda _m, it=segs: next(it), pattern.pattern.strip("^$"))
