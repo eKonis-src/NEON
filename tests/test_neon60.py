@@ -65,10 +65,11 @@ class TestTransactionTimestamp(StoreCase):
         evs = self.store.read().execute("SELECT DISTINCT ts FROM events WHERE id>=?", (first_id,)).fetchall()
         self.assertEqual([r[0] for r in evs], [ts])
         # update with status change + comment: updated_at, closed_at and every event share one ts
+        last_id = ticket_events(self.store, target["key"])[-1]["id"]  # incl. NEON-34 report_count merge
         u = self.store.update_ticket(target["key"], {"status": "done", "comment": "fixed"}, actor="t")
         self.assertEqual(u["closed_at"], u["updated_at"])
         self.assertEqual({e["ts"] for e in ticket_events(self.store, target["key"])
-                          if e["kind"] in ("ticket_updated", "comment")}, {u["updated_at"]})
+                          if e["kind"] in ("ticket_updated", "comment") and e["id"] > last_id}, {u["updated_at"]})
         self.assertGreater(u["updated_at"], ts)
 
     def test_every_write_path_uses_the_transaction_timestamp(self):

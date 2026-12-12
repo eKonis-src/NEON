@@ -103,7 +103,9 @@ Both tickets then show the relation (`regression_of` / `has_regression`) in `tic
 If you only spot the overlap after filing (e.g. two items of one batch describe the same
 problem), close the newer one with `--status duplicate --duplicate-of KEY-12`. `duplicate_of`
 must name an existing ticket in the same project (not itself, no cycles) or NEON rejects it with
-400; the surviving ticket gets a `duplicate_linked` event so its history shows the back-reference.
+400; the surviving ticket gets a `duplicate_linked` event so its history shows the back-reference,
+and the duplicate's reports (its own and any `ticket report`s on it) count towards the surviving
+ticket's `report_count`. Record new reports on the surviving ticket, not on a closed duplicate.
 
 ## 4. Classify
 

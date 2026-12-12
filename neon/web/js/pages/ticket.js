@@ -61,7 +61,7 @@ export default {
             ${t.raw_feedback ? html`<details class="block"><summary class="block-title">Original feedback</summary>
               <div class="prose quote">${markdown(t.raw_feedback)}</div></details>` : ''}
             ${t.reports?.length ? html`<section class="block"><h2 class="block-title">Other reports <span class="count">${t.reports.length}</span></h2>
-              ${t.reports.map((r) => html`<details class="report"><summary>${r.reporter || r.actor}${r.source ? html` <span class="dim">via ${r.source}</span>` : ''} <time class="dim" datetime="${r.ts}" title="${dateTime(r.ts)}">${ago(r.ts)}</time></summary>
+              ${t.reports.map((r) => html`<details class="report"><summary>${r.reporter || r.actor}${r.source ? html` <span class="dim">via ${r.source}</span>` : ''}${r.merged_from ? html` <span class="dim">from ${r.merged_from}</span>` : ''} <time class="dim" datetime="${r.ts}" title="${dateTime(r.ts)}">${ago(r.ts)}</time></summary>
                 <div class="prose quote">${markdown(r.feedback)}</div></details>`)}</section>` : ''}
             ${t.comments?.length ? html`<section class="block"><h2 class="block-title">Comments <span class="count">${t.comments.length}</span></h2>
               <ol class="comments">${t.comments.map((c) => html`<li class="comment"><p class="comment-head"><strong>${c.actor}</strong> <time class="dim" datetime="${c.ts}" title="${dateTime(c.ts)}">${ago(c.ts)}</time></p><div class="prose">${markdown(c.body)}</div></li>`)}</ol></section>` : ''}

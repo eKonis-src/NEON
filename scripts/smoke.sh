@@ -49,9 +49,14 @@ neon ticket show SMK-1 | grep -q '"duplicated_by"'
 { neon ticket link SMK-1 SMK-2 --kind relates 2>&1 || true; } | grep -q 'HTTP 409'
 step unlink;        neon ticket unlink SMK-1 SMK-2 --kind relates >/dev/null
 neon ticket history SMK-1 | grep -q link_removed
-step report;       neon ticket report SMK-1 --feedback "Crashes for me too" --source email | grep -q '"report_count": 2'
+step dup-merge;     neon ticket show SMK-1 | grep -q '"report_count": 2'   # SMK-2 merged in as a duplicate
+step report;       neon ticket report SMK-1 --feedback "Crashes for me too" --source email | grep -q '"report_count": 3'
+step dup-revert;    neon ticket update SMK-2 --status open --duplicate-of "" >/dev/null
+                    neon ticket show SMK-1 | grep -q '"report_count": 2'
+                    neon ticket update SMK-2 --status duplicate --duplicate-of SMK-1 >/dev/null
+                    neon ticket show SMK-1 | grep -q '"report_count": 3'
 step most-reported; neon summary | grep -A3 '"most_reported"' | grep -q SMK-1
-step sort-reports;  neon ticket list --sort reports --brief | grep -q '"report_count": 2'
+step sort-reports;  neon ticket list --sort reports --brief | grep -q '"report_count": 3'
 step close-warn;    neon ticket create --title "No release" --type bug --urgency P3 --status "done" 2>&1 >/dev/null \
                       | grep -q 'warning: status is done but target_release is not set'
 step close;         neon ticket update SMK-1 --status "done" --fixed-in abc123 --resolution "Saving works again" \
