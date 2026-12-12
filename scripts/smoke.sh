@@ -50,7 +50,9 @@ neon ticket show SMK-1 | grep -q '"duplicated_by"'
 step unlink;        neon ticket unlink SMK-1 SMK-2 --kind relates >/dev/null
 neon ticket history SMK-1 | grep -q link_removed
 step dup-merge;     neon ticket show SMK-1 | grep -q '"report_count": 2'   # SMK-2 merged in as a duplicate
-step report;       neon ticket report SMK-1 --feedback "Crashes for me too" --source email | grep -q '"report_count": 3'
+step report;       neon ticket report SMK-1 --feedback "Crashes for me too on Ubuntu" --source email | grep -q '"report_count": 3'
+step report-search; neon ticket list -q ubuntu --brief | grep -q SMK-1
+                    neon ticket similar --text "broken on ubuntu" | grep -q '"ubuntu"'
 step dup-revert;    neon ticket update SMK-2 --status open --duplicate-of "" >/dev/null
                     neon ticket show SMK-1 | grep -q '"report_count": 2'
                     neon ticket update SMK-2 --status duplicate --duplicate-of SMK-1 >/dev/null
@@ -84,7 +86,8 @@ step if-match;      [[ $(curl -s -o /dev/null -w '%{http_code}' -X PATCH -H "Aut
 step webhook-ship;  hooked 'smoke 1.0.1 shipped'
 step updates;       neon updates --since 1h | grep -q release_shipped
 step token-create;  BOT=$(neon token create smoke-bot | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
-step token-actor;   NEON_TOKEN=$BOT neon ticket comment SMK-1 "via token" >/dev/null
+step token-actor;   NEON_TOKEN=$BOT neon ticket comment SMK-1 "via token from Zanzibar" >/dev/null
+step comment-search; neon ticket list -q zanzibar --brief | grep -q SMK-1
                     neon ticket history SMK-1 | grep -q '"actor": "smoke-bot (via smoke)"'
 step token-403;     { NEON_TOKEN=$BOT neon token list 2>&1 || true; } | grep -q 'HTTP 403'
 step token-revoke;  neon token revoke smoke-bot | grep -q '"active": false'

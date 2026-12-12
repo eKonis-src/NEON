@@ -116,6 +116,14 @@ def check_invariants(store: Store) -> list[str]:
         c.execute("INSERT INTO tickets_fts(tickets_fts, rank) VALUES ('integrity-check', 1)")
     except Exception as e:  # noqa: BLE001
         bad.append(f"I13 FTS index out of sync with tickets: {e}")
+    fts = {r[0]: tuple(r[1:]) for r in q("SELECT rowid, title, description, raw_feedback, component, tags, notes"
+                                         " FROM tickets_fts")}
+    for r in q("SELECT id, key, title, description, raw_feedback, component, tags FROM tickets"):
+        want = (*tuple(r[2:]), store._notes(c, r[0]))  # NEON-68: notes = comments + report text
+        if fts.pop(r[0], None) != want:
+            bad.append(f"I15 FTS row differs from ticket, comments and reports: {r[1]}")
+    if fts:
+        bad.append(f"I15 FTS rows without a ticket: {sorted(fts)}")
     for r in q("SELECT key FROM tickets WHERE updated_at < created_at OR closed_at < created_at"):
         bad.append(f"I14 timestamps go backwards: {r[0]}")
     return bad
@@ -179,7 +187,8 @@ class Model:
         for f, gen in (("status", lambda: r.choice(STATUSES)), ("urgency", lambda: r.choice(URGENCIES)),
                        ("target_release", lambda: r.choice(VERSIONS + (None, "backlog"))),
                        ("duplicate_of", lambda: r.choice((self.any_key(), "", None, key))),
-                       ("comment", lambda: "c")):
+                       ("description", lambda: r.choice((r.choice(WORDS), None))),
+                       ("comment", lambda: r.choice(WORDS))):
             if r.random() < 0.35:
                 payload[f] = gen()
         payload = payload or {"comment": "x"}
@@ -199,7 +208,7 @@ class Model:
     def op_report(self):
         key = self.any_key()
         self.log.append(f"report {key}")
-        self.s.add_report(key, {"feedback": "again"}, "prop")
+        self.s.add_report(key, {"feedback": "again " + self.r.choice(WORDS)}, "prop")
 
     def op_release_create(self):
         project, v = self.r.choice(("app", "web")), self.r.choice(VERSIONS)
