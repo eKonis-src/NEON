@@ -103,10 +103,11 @@ already in the config are kept.
 Give each other person and agent their own token:
 
 ```bash
-neon token create alice          # prints {"name", "token", "created_at"}; the token is shown only once
+neon token create alice          # prints {"name", "token", "created_at", "setup_command", "setup_note"}; the token is shown only once
 ```
 
-and put it in their `~/.config/neon/config.json` (mode 0600) instead of the admin token:
+and have them run the printed `setup_command` on their machine (see [Add a collaborator](#add-a-collaborator)),
+or put the token in their `~/.config/neon/config.json` (mode 0600) by hand:
 
 ```json
 {"url": "http://127.0.0.1:6366", "token": "neon_...", "actor": "alice", "default_project": "myapp"}
@@ -139,7 +140,7 @@ adds TLS in front. Pick one of the two supported setups.
 3. Install Caddy ([caddyserver.com/docs/install](https://caddyserver.com/docs/install), e.g. `sudo apt install caddy`).
 4. `sudo install -m 0644 /etc/neon/Caddyfile /etc/caddy/Caddyfile && sudo systemctl reload caddy`
    (Caddy gets a Let's Encrypt certificate and redirects `http://` to `https://`; `/metrics` is not proxied).
-5. Give each person a token (`neon token create alice`, see [Tokens](#tokens-and-who-shows-up-in-the-audit-log))
+5. Give each person a token (`neon token create alice`, see [Add a collaborator](#add-a-collaborator))
    and check from another machine:
    `curl -H "Authorization: Bearer $TOKEN" https://neon.example.com/api/v1/projects` (without the header: 401).
 
@@ -163,9 +164,43 @@ Rules the server and CLI enforce, so the token never goes over plain HTTP:
 - Setting `NEON_PUBLIC_URL` turns on the Host allow-list with its host accepted (plus loopback and
   `NEON_ALLOWED_HOSTS`): requests naming any other host get 421, which blocks DNS rebinding.
 
+## Add a collaborator
+
+Each person (or machine running Claude) gets their own token and a client-only install: the `neon`
+CLI, `~/.config/neon/config.json` and the Claude skills. No sudo, no systemd, no server parts.
+The server must be reachable from their machine first (see [Remote access](#remote-access)).
+
+1. On the server, with the admin token:
+
+   ```bash
+   sudo bash -c 'set -a; . /etc/neon/neon.env; neon token create alice'
+   ```
+
+   The output holds the `token` (shown once) and a `setup_command` such as
+   `git clone --depth 1 https://github.com/eKonis-src/NEON.git neon-client && neon-client/scripts/install.sh --client --url https://neon.example.com --token-file -`
+   (the URL is the server's `NEON_PUBLIC_URL`; `NEON_REPO_URL` overrides the clone URL).
+2. Send alice the command, and the token separately (password manager or direct message).
+3. Alice runs the command on her machine (Python 3.10+ and git) and pastes the token when it asks
+   (hidden input; `--token-file FILE` reads it from a file instead). The token is never on a command
+   line, so it is not in shell history.
+
+The installer checks the URL (`https://` unless loopback) and the token against the server before
+writing anything, refuses the admin token, then installs:
+
+| what | where |
+|------|-------|
+| CLI (client modules only) | `~/.local/share/neon`, linked as `~/.local/bin/neon` (`--prefix`, `--bin-dir`) |
+| client config: `url`, her token, `actor` = token name, `default_project` (`--project`, or the only project) | `~/.config/neon/config.json` (0600, directory 0700) |
+| Claude skills | `~/.claude/skills/neon-*` |
+
+It ends by running `neon summary` with the new config. Her changes are recorded as `alice` in the
+audit log. Re-run the same command to upgrade (other keys in the config are kept). To remove access:
+`neon token revoke alice`.
+
 ## Using it from Claude
 
-The skills are picked up automatically by any Claude Code session on the server:
+The skills are picked up automatically by any Claude Code session on the server, and on any
+machine set up with `install.sh --client` (see [Add a collaborator](#add-a-collaborator)):
 
 | skill | say things like |
 |-------|-----------------|
@@ -432,7 +467,7 @@ existing one. Migrations run automatically at startup.
 
 ```
 neon/web/    web UI: index.html · css/ · js/ (api, router, pages/, components/) · AGENTS.md (how to change it)
-neon/        server.py (HTTP) · store.py (logic) · db.py (schema) · cli.py · backup.py · health.py · config.py · webhooks.py
+neon/        server.py (HTTP) · store.py (logic) · db.py (schema) · cli.py · client_setup.py · backup.py · health.py · config.py · webhooks.py
 skills/      neon-feedback · neon-status · neon-release · neon-project   (Claude skills)
 deploy/      systemd units · neon.env.example · caddy/Caddyfile (TLS reverse proxy)
 scripts/     install.sh · smoke.sh

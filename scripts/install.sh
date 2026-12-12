@@ -11,10 +11,28 @@
 # --public-url URL  (NEON-84) records NEON_PUBLIC_URL in /etc/neon/neon.env (https:// required unless
 #                   loopback or NEON_ALLOW_INSECURE_HTTP=1), writes a ready /etc/neon/Caddyfile and
 #                   prints the reverse-proxy steps. NEON itself stays on 127.0.0.1; Caddy is not installed.
+#
+# Client only (NEON-85), on any other machine, no sudo, no systemd, no server parts:
+#   ./scripts/install.sh --client --url https://neon.example.com --token-file -   (paste the token)
+#   [--token-file FILE] [--project SLUG] [--prefix ~/.local/share/neon] [--bin-dir ~/.local/bin]
+# - CLI        -> ~/.local/share/neon   (symlinked to ~/.local/bin/neon)
+# - client cfg -> ~/.config/neon/config.json (0600, written only after the server accepted the token)
+# - skills     -> ~/.claude/skills/neon-*
 set -euo pipefail
 
 usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; }
 PUBLIC_URL=""
+REPO="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+for arg in "$@"; do
+  if [[ $arg == --client ]]; then
+    [[ $EUID -ne 0 ]] || echo "note: --client installs for root; run it as the user who will use neon" >&2
+    command -v python3 >/dev/null || { echo "python3 is required" >&2; exit 1; }
+    python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' || { echo "python >= 3.10 required" >&2; exit 1; }
+    ARGS=()
+    for a in "$@"; do [[ $a == --client ]] || ARGS+=("$a"); done
+    PYTHONPATH="$REPO" exec python3 -m neon.client_setup "${ARGS[@]}"
+  fi
+done
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --public-url) [[ $# -ge 2 ]] || { echo "--public-url needs a URL" >&2; exit 2; }; PUBLIC_URL="$2"; shift 2 ;;
@@ -24,7 +42,6 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-REPO="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 command -v python3 >/dev/null || { echo "python3 is required" >&2; exit 1; }
 python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' || { echo "python >= 3.10 required" >&2; exit 1; }
 if [[ -n $PUBLIC_URL ]]; then  # validate before touching anything

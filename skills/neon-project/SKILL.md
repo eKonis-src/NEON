@@ -146,3 +146,9 @@ neon token revoke alice     # person/agent no longer needs access
 ```
 
 Confirm with the user before revoking or rotating a token: whoever uses it loses access at once.
+
+`token create` / `token rotate` also return `setup_command` (a one-line client install for that
+person's machine; it reads the token from a hidden prompt, so the token is not in it) and
+`setup_note`. To onboard a collaborator, pass both on to the user: the command can be shared, the
+token must go to the person separately (password manager or direct message), never into a ticket,
+comment or chat log.
