@@ -189,6 +189,10 @@ neon release list | create 1.1.0 | update 1.1.0 --status in_progress | ship 1.1.
 #   ship is the only way to release: create/update with --status released is refused (400)
 #   moving a shipped release back (update X --status planned|in_progress|cancelled) is 409 unless
 #   --reopen: clears released_at, records release_reopened; project version is not rolled back
+# versions are strict SemVer 2.0 (MAJOR.MINOR.PATCH[-pre.release][+build], no leading zeros: 01.2.4 is
+#   400); releases sort by semver precedence (1.0.0-alpha < 1.0.0-beta.2 < 1.0.0-beta.11 < 1.0.0-rc.1 <
+#   1.0.0, build metadata ignored), so a release differing from an existing one only in +build is 409.
+#   Versions stored by older NEON builds (e.g. 01.2.4) stay readable, shippable and targetable.
 neon patchnotes --version 1.1.0 [--format json] # or --since 14d
 neon patchnotes --version 1.1.0 --draft         # preview: all tickets of 1.1.0 (not wontfix/duplicate), with status
 neon patchnotes --version 1.1.0 --with-resolution  # append " — <resolution note>" to lines that have one (combines with --draft)
