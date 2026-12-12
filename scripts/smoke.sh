@@ -95,6 +95,8 @@ step updates;       neon updates --since 1h | grep -q release_shipped
 step token-create;  BOT=$(neon token create smoke-bot | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
 step token-actor;   NEON_TOKEN=$BOT neon ticket comment SMK-1 "via token" >/dev/null
                     neon ticket history SMK-1 | grep -q '"actor": "smoke-bot (via smoke)"'
+step whoami;        neon whoami | grep -q '"actor": "admin (via smoke)"'
+                    NEON_TOKEN=$BOT neon whoami | grep -q '"token_name": "smoke-bot"'
 step token-403;     { NEON_TOKEN=$BOT neon token list 2>&1 || true; } | grep -q 'HTTP 403'
 step setup-cmd;     neon token create smoke-laptop | grep -q '"setup_command": "git clone .*install.sh --client --url http://localhost:'"$NEON_PORT"' --token-file -"'
 step client-install; LAPTOP=$(neon token rotate smoke-laptop | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
