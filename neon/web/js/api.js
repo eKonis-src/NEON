@@ -1,4 +1,4 @@
-// The only module that talks to the server. One function per NEON endpoint (see README "HTTP API").
+// The only module that talks to the server. One function per NEON endpoint (see docs/DOCUMENTATION.md "HTTP API").
 // Pages call `api.x(...)`; to use a new endpoint, add one line here.
 //
 // Query values may be arrays: they are sent comma-separated (?status=open,blocked), as NEON expects.

@@ -1,6 +1,6 @@
 [Unit]
 Description=NEON ticket service
-Documentation=file:///opt/neon/README.md
+Documentation=file:///opt/neon/README.md file:///opt/neon/docs/DOCUMENTATION.md
 After=network.target
 
 [Service]

@@ -66,7 +66,7 @@ install -d -o root -g neon -m 0750 /etc/neon
 
 echo "==> code -> $PREFIX"
 STAGE="$(mktemp -d /opt/.neon-stage.XXXX)"
-cp -r "$REPO/neon" "$REPO/bin" "$REPO/skills" "$REPO/README.md" "$STAGE/"
+cp -r "$REPO/neon" "$REPO/bin" "$REPO/skills" "$REPO/README.md" "$REPO/docs" "$STAGE/"
 find "$STAGE" -name '__pycache__' -prune -exec rm -rf {} +
 chmod -R a+rX "$STAGE"
 rm -rf "$PREFIX.old"; [[ -d $PREFIX ]] && mv "$PREFIX" "$PREFIX.old"
@@ -202,7 +202,7 @@ if [[ -n ${NEON_PUBLIC_URL:-} ]]; then
       3. sudo install -m 0644 /etc/neon/Caddyfile /etc/caddy/Caddyfile && sudo systemctl reload caddy
       4. check from another machine: curl -fsS $NEON_PUBLIC_URL/healthz
     Tailscale instead of Caddy: sudo tailscale serve --bg ${NEON_PORT}
-    (then use https://<machine>.<tailnet>.ts.net as --public-url). Details: README "Remote access".
+    (then use https://<machine>.<tailnet>.ts.net as --public-url). Details: docs/DOCUMENTATION.md "Remote access".
 EOF
   fi
 fi
