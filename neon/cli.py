@@ -285,7 +285,7 @@ def _settings_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--setting", action="append", metavar="KEY=VALUE",
                         help="set a project setting (repeatable). VALUE is JSON if it parses, else a string;"
                         " KEY may be a path like triage_policy.urgency; VALUE null resets to the default."
-                        " Keys: see README (Project settings) or `GET /api/v1/meta`")
+                        " Keys: see docs/DOCUMENTATION.md (Project settings) or `GET /api/v1/meta`")
     parser.add_argument("--settings-json", metavar="JSON",
                         help="settings patch as a JSON object, or '-' to read it from stdin (--setting wins)")
 

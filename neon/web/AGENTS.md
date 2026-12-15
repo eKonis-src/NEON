@@ -113,7 +113,7 @@ See `pages/tickets.js` (filters + sort + table) and `pages/dashboard.js` (donut 
 1. Logic in `neon/store.py` (a `Store` method; reuse `_ticket_where` for ticket filters).
 2. Route in `neon/server.py`: `@route("GET", f"/api/v1/projects/{SEG}/my-thing")`.
 3. One line in `js/api.js`.
-4. A test in `tests/` (see `tests/test_neon17_web.py`) and a row in the README's HTTP API table.
+4. A test in `tests/` (see `tests/test_neon17_web.py`) and a row in the HTTP API table of `docs/DOCUMENTATION.md`.
 
 Endpoints made for the UI so far: `GET /api/v1/meta`, `GET /projects/{slug}/stats` (counts per
 type/urgency/status/release/component for any ticket filter, plus all known versions),
