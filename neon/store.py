@@ -1346,6 +1346,18 @@ class Store:
             title = rel["title"] if rel is not None else _text(payload, "title", max_len=200)
             self._notify({"kind": "release_shipped", "project": slug, "actor": actor, "ts": ts,
                           "release": {"version": version, "title": title}})
+            rid = conn.execute("SELECT id FROM releases WHERE project_id=? AND version=?",
+                               (project["id"], version)).fetchone()[0]
+            reporters, unattributed = self._release_reporters(conn, rid)
+            if self._listeners:  # NEON-33: one ticket_shipped per shipped ticket, with its reporters
+                for r in conn.execute(
+                        "SELECT t.key, t.title, t.type, rt.fixed_in, rt.resolution_note FROM release_tickets rt"
+                        " JOIN tickets t ON t.id=rt.ticket_id WHERE rt.release_id=? ORDER BY t.id", (rid,)):
+                    who = [g["reporter"] for g in reporters if any(x["key"] == r["key"] for x in g["tickets"])]
+                    self._notify({"kind": "ticket_shipped", "project": slug, "actor": actor, "ts": ts,
+                                  "release": {"version": version, "title": title},
+                                  "ticket": {k: r[k] for k in ("key", "title", "type", "fixed_in", "resolution_note")},
+                                  "reporters": who})
             if _semver_key(version) > _semver_key(project["version"]):
                 conn.execute("UPDATE projects SET version=?, updated_at=? WHERE id=?", (version, ts, project["id"]))
                 self._event(conn, project["id"], "project_updated", actor, field="version",
@@ -1358,7 +1370,40 @@ class Store:
             release = _row(self._get_release(conn, project["id"], version))
             return {"release": release, "project_version": self.get_project(slug)["version"],
                     "unfinished": [t["key"] for t in unfinished], "carried_over_to": carry if unfinished else None,
-                    "carry_over_release_created": carry_created}
+                    "carry_over_release_created": carry_created,
+                    "reporters": reporters, "unattributed_ticket_count": unattributed}
+
+    def _release_reporters(self, conn, release_id: int) -> tuple[list[dict], int]:
+        """NEON-33: for a shipped release, who reported what shipped. Returns (reporters, unattributed).
+
+        Each entry is {"reporter", "tickets": [{key, title, type, fixed_in, resolution_note}]}: a ticket
+        is listed under its own reporter and under every reporter of a report recorded on it or on a
+        ticket merged into it as a duplicate (with that ticket's own reporter). Tickets, fixed_in and
+        resolution_note are as the release recorded them at ship time. Reporter text is free text from
+        outsiders, so it is returned as is (whitespace collapsed); names that differ only in case are one
+        reporter. `unattributed` counts shipped tickets with no reporter at all. Reporters sort by name."""
+        rows = conn.execute(
+            "SELECT t.id, t.key, t.title, t.type, rt.fixed_in, rt.resolution_note FROM release_tickets rt"
+            " JOIN tickets t ON t.id=rt.ticket_id WHERE rt.release_id=? ORDER BY t.id", (release_id,)).fetchall()
+        groups: dict[str, dict] = {}
+        unattributed = 0
+        for r in rows:
+            sub = self._merged_subtree(conn, r["id"])
+            marks = ",".join("?" * len(sub))
+            names = [x[0] for x in conn.execute(
+                f"SELECT reporter FROM tickets WHERE id IN ({marks}) ORDER BY id=? DESC, id", (*sub, r["id"]))]
+            names += [x[0] for x in conn.execute(
+                f"SELECT new_value FROM events WHERE kind='report' AND ticket_id IN ({marks}) ORDER BY id", sub)]
+            seen = set()
+            for name in names:
+                name = " ".join((name or "").split())[:200]
+                if name and name.casefold() not in seen:
+                    seen.add(name.casefold())
+                    g = groups.setdefault(name.casefold(), {"reporter": name, "tickets": []})
+                    g["tickets"].append({"key": r["key"], "title": r["title"], "type": r["type"],
+                                         "fixed_in": r["fixed_in"], "resolution_note": r["resolution_note"]})
+            unattributed += not seen
+        return sorted(groups.values(), key=lambda g: g["reporter"].casefold()), unattributed
 
     def suggest_release(self, slug: str, urgency: str, type_: str, *, include_prereleases: bool = False) -> dict:
         """Deterministic semver-based release suggestion. Agents may override it with a rationale.
@@ -2701,7 +2746,7 @@ class Store:
 
     def patchnotes(self, slug: str, *, version: str | None = None, since: str | None = None,
                    include_chores: bool = False, draft: bool = False, with_resolution: bool = False,
-                   fmt: str = "md") -> dict | str:
+                   by_reporter: bool = False, fmt: str = "md") -> dict | str:
         conn = self.read()
         project = self._project_row(conn, slug)
         if not version and not since:
@@ -2718,6 +2763,28 @@ class Store:
         # (release_tickets), so reopening or retargeting a ticket later doesn't rewrite them. Such a
         # ticket keeps the resolution it shipped with; JSON marks it "reopened" if it is no longer done.
         shipped = release is not None and release["status"] == "released" and not draft
+        if by_reporter:
+            # NEON-33: contacts stay out of public notes: this is its own, opt-in view of a shipped release
+            if not shipped or since:
+                raise Invalid("'by_reporter' needs 'version' of a shipped release (not draft, not 'since')")
+            reporters, unattributed = self._release_reporters(conn, release["id"])
+            data = {"project": project["name"], "version": version, "release": _row(release),
+                    "reporters": reporters, "reporter_count": len(reporters),
+                    "unattributed_ticket_count": unattributed}
+            if fmt == "json":
+                return data
+            if fmt != "md":
+                raise Invalid("'format' must be md or json")
+            lines = [f"# {project['name']} {version}: shipped, by reporter", ""]
+            if not reporters:
+                lines.append("No reporters recorded on the shipped tickets.")
+            for g in reporters:
+                lines.append(f"## {g['reporter']}")
+                for t in g["tickets"]:
+                    note = f" — {t['resolution_note']}" if t["resolution_note"] else ""
+                    lines.append(f"- {t['title']} ({t['key']}){note}")
+                lines.append("")
+            return "\n".join(lines).rstrip() + "\n"
         join_args: list = [release["id"] if shipped else -1]
         where, args = ["t.project_id=?"], [project["id"]]
         if version:

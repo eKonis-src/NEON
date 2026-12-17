@@ -12,6 +12,11 @@ Payload (Slack incoming webhooks read `text`; other receivers can use the struct
      "neon": {"event": "ticket_created", "project": "neon", "actor": "...", "ts": "...",
               "ticket": {"key", "title", "type", "urgency", "status", "target_release"}}}
 
+Shipped tickets (NEON-33): `ticket_shipped`, one per ticket of a release when it ships, goes only to
+`shipped_urls` (NEON_WEBHOOK_SHIPPED_URLS, off by default), never to the alert or watch URLs. `neon.reporters`
+lists the free-text reporter names (ticket's own, its reports, those of merged duplicates); the Slack text
+carries none of them. Extra members: `release` {version, title}, `ticket.fixed_in` / `resolution_note`.
+
 Watch events (NEON-96) — `ticket_assigned`, `ticket_commented`, `ticket_status_changed` — go only to the
 `watch_urls` (NEON_WEBHOOK_WATCH_URLS), never to the alert URLs, whatever the ticket's urgency: they are
 for a bridge that DMs the people in `neon.watchers`, not for paging. Their text has no urgency emoji
@@ -39,6 +44,7 @@ URGENCY_RANK = {"P0": 0, "P1": 1, "P2": 2, "P3": 3}
 URGENCY_EMOJI = {"P0": ":rotating_light:", "P1": ":warning:", "P2": ":large_blue_circle:", "P3": ":white_circle:"}
 DEFAULT_BACKOFF = (0.5, 2.0, 5.0)
 WATCH_EVENTS = ("ticket_assigned", "ticket_commented", "ticket_status_changed")
+SHIPPED_EVENTS = ("ticket_shipped",)
 COMMENT_PREVIEW = 200  # characters of a comment quoted in the Slack text (the full body is in `neon.comment`)
 _STOP = object()
 
@@ -72,6 +78,10 @@ def is_watch_event(event: dict) -> bool:
     return event.get("kind") in WATCH_EVENTS
 
 
+def is_shipped_event(event: dict) -> bool:
+    return event.get("kind") in SHIPPED_EVENTS
+
+
 def escape_mrkdwn(value) -> str:
     """Escape Slack's three control characters so user text renders literally.
 
@@ -86,6 +96,11 @@ def format_text(event: dict) -> str:
     """Slack-compatible one-liner. Every interpolated value is escaped: titles come from feedback."""
     e = escape_mrkdwn
     kind, project = event.get("kind"), e(event.get("project"))
+    if kind == "ticket_shipped":  # NEON-33: no reporter names in the text, they are in `neon.reporters`
+        t, rel = event.get("ticket") or {}, event.get("release") or {}
+        note = f" — {e(t['resolution_note'])}" if t.get("resolution_note") else ""
+        return (f":package: {e(t.get('key'))} shipped in {e(rel.get('version'))}: {e(t.get('title'))}"
+                f" (project {project}){note}")
     if kind == "release_shipped":
         rel = event.get("release") or {}
         title = f" — {e(rel['title'])}" if rel.get("title") else ""
@@ -126,7 +141,7 @@ def build_payload(event: dict) -> dict:
     neon = {"event": event.get("kind"), "project": event.get("project"),
             "actor": event.get("actor"), "ts": event.get("ts")}
     for k in ("ticket", "previous_urgency", "release", "watchers", "previous_assignee", "comment",
-              "previous_status", "blocks"):
+              "previous_status", "blocks", "reporters"):
         if k in event:
             neon[k] = event[k]
     return {"text": format_text(event), "neon": neon}
@@ -137,9 +152,11 @@ class WebhookDispatcher:
 
     def __init__(self, urls: Sequence[str], min_urgency: str = "P1", timeout: float = 5.0,
                  queue_size: int = 1000, backoff: Sequence[float] = DEFAULT_BACKOFF,
-                 sleep: Callable[[float], None] = time.sleep, watch_urls: Sequence[str] = ()):
+                 sleep: Callable[[float], None] = time.sleep, watch_urls: Sequence[str] = (),
+                 shipped_urls: Sequence[str] = ()):
         self.urls = tuple(urls)
         self.watch_urls = tuple(watch_urls)  # NEON-96: receive watch events only
+        self.shipped_urls = tuple(shipped_urls)  # NEON-33: receive ticket_shipped only (reporters attached)
         self.min_urgency = min_urgency
         self.timeout = timeout
         self.backoff = tuple(backoff)  # one delay per retry: len(backoff) retries after the first attempt
@@ -153,6 +170,8 @@ class WebhookDispatcher:
     def __call__(self, event: dict) -> None:
         if is_watch_event(event):
             urls = self.watch_urls
+        elif is_shipped_event(event):
+            urls = self.shipped_urls
         elif should_send(event, self.min_urgency):
             urls = self.urls
         else:

@@ -546,6 +546,7 @@ class Handler(BaseHTTPRequestHandler):
                                     include_chores=q.get("include_chores") in ("1", "true", "yes"),
                                     draft=q.get("draft") in ("1", "true", "yes"),
                                     with_resolution=q.get("with_resolution") in ("1", "true", "yes"),
+                                    by_reporter=q.get("by_reporter") in ("1", "true", "yes"),
                                     fmt=fmt)
         if fmt == "json":
             self._send(200, out)
@@ -822,12 +823,13 @@ class Server(ThreadingHTTPServer):
 
 
 def make_server(cfg: Config, store: Store | None = None, webhooks: WebhookDispatcher | None = None) -> Server:
-    """Bind the server. With NEON_WEBHOOK_URLS or NEON_WEBHOOK_WATCH_URLS set (or `webhooks` given) a
+    """Bind the server. With NEON_WEBHOOK_URLS, _WATCH_URLS or _SHIPPED_URLS set (or `webhooks` given) a
     started dispatcher is registered as a store listener and exposed as `server.webhooks`."""
     store = store or Store(cfg.db_path)
-    if webhooks is None and (cfg.webhook_urls or cfg.webhook_watch_urls):
+    if webhooks is None and (cfg.webhook_urls or cfg.webhook_watch_urls or cfg.webhook_shipped_urls):
         webhooks = WebhookDispatcher(cfg.webhook_urls, cfg.webhook_min_urgency, cfg.webhook_timeout,
-                                     watch_urls=cfg.webhook_watch_urls)
+                                     watch_urls=cfg.webhook_watch_urls,
+                                     shipped_urls=cfg.webhook_shipped_urls)
     if webhooks is not None:
         store.add_listener(webhooks.start())
     handler = type("BoundHandler", (Handler,), {"store": store, "cfg": cfg, "webhooks": webhooks,

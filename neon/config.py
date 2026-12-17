@@ -159,6 +159,7 @@ class Config:
     metrics_token: str | None = None  # if set, GET /metrics needs it (or NEON_TOKEN)
     webhook_urls: tuple[str, ...] = ()
     webhook_watch_urls: tuple[str, ...] = ()  # NEON-96: receivers of watch events (assigned/commented/status)
+    webhook_shipped_urls: tuple[str, ...] = ()  # NEON-33: receivers of ticket_shipped (carries reporters)
     webhook_min_urgency: str = "P1"
     webhook_timeout: float = 5.0
     web_dir: str | None = DEFAULT_WEB_DIR  # web UI served at / (None: disabled)
@@ -207,6 +208,8 @@ class Config:
             webhook_urls=parse_webhook_urls(env.get("NEON_WEBHOOK_URLS")) if webhooks else (),
             webhook_watch_urls=(parse_webhook_urls(env.get("NEON_WEBHOOK_WATCH_URLS"), "NEON_WEBHOOK_WATCH_URLS")
                                 if webhooks else ()),
+            webhook_shipped_urls=(parse_webhook_urls(env.get("NEON_WEBHOOK_SHIPPED_URLS"), "NEON_WEBHOOK_SHIPPED_URLS")
+                                  if webhooks else ()),
             webhook_min_urgency=parse_webhook_min_urgency(env.get("NEON_WEBHOOK_MIN_URGENCY")) if webhooks else "P1",
             webhook_timeout=parse_webhook_timeout(env.get("NEON_WEBHOOK_TIMEOUT")) if webhooks else 5.0,
             web_dir=parse_web_dir(env.get("NEON_WEB_DIR")),
