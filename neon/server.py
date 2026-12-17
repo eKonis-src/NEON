@@ -32,7 +32,15 @@ from . import __version__, health
 from . import store as store_mod
 from .backup import last_backup
 from .config import Config, host_name, is_loopback_host
-from .store import TOKEN_PREFIX, NeonError, StaleVersion, Store
+from .store import (
+    DEFAULT_CALIBRATION_MIN_SAMPLES,
+    DEFAULT_CALIBRATION_TARGET,
+    TOKEN_PREFIX,
+    Invalid,
+    NeonError,
+    StaleVersion,
+    Store,
+)
 from .webhooks import WebhookDispatcher
 
 log = logging.getLogger("neon")
@@ -532,6 +540,21 @@ class Handler(BaseHTTPRequestHandler):
     @route("GET", f"/api/v1/projects/{SEG}/triage/stats")
     def triage_stats(self, slug):
         self._send(200, self.store.triage_stats(slug, since=self.query.get("since")))
+
+    @route("GET", f"/api/v1/projects/{SEG}/triage/calibrate")
+    def triage_calibrate(self, slug):
+        def num(key, cast, default):
+            raw = self.query.get(key)
+            if raw in (None, ""):
+                return default
+            try:
+                return cast(raw)
+            except ValueError:
+                raise Invalid(f"'{key}' must be a number (got {raw!r})") from None
+        self._send(200, self.store.triage_calibrate(
+            slug, since=self.query.get("since"), target=num("target", float, DEFAULT_CALIBRATION_TARGET),
+            min_samples=num("min_samples", int, DEFAULT_CALIBRATION_MIN_SAMPLES),
+            conservative=self.query.get("conservative") in ("1", "true")))
 
     @route("GET", f"/api/v1/projects/{SEG}/changes")
     def project_changes(self, slug):

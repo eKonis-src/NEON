@@ -499,6 +499,61 @@ TRIAGE_MODES = ("auto", "suggest")
 DEFAULT_MIN_CONFIDENCE = 0.6  # the threshold the neon-feedback skill used to hard-code
 
 
+DEFAULT_CALIBRATION_TARGET = 0.9
+DEFAULT_CALIBRATION_MIN_SAMPLES = 30
+
+
+def wilson_interval(ok: int, n: int, z: float = 1.96) -> tuple[float, float] | None:
+    """95% Wilson score interval for a proportion (None without samples)."""
+    if n <= 0:
+        return None
+    p = ok / n
+    d = 1 + z * z / n
+    centre = (p + z * z / (2 * n)) / d
+    half = z * ((p * (1 - p) / n + z * z / (4 * n * n)) ** 0.5) / d
+    return max(0.0, centre - half), min(1.0, centre + half)
+
+
+def _calibration_view(ok_by_conf: list, reviewed: int, target: float, min_samples: int, conservative: bool) -> dict:
+    """ok_by_conf: (confidence, correct) per reviewed ticket that has a confidence. Returns the per-bucket
+    and per-threshold accuracy with intervals, and the suggested threshold (NEON-106)."""
+    def stat(items) -> dict:
+        n = len(items)
+        ok = sum(1 for _, good in items if good)
+        ci = wilson_interval(ok, n)
+        return {"reviewed": n, "correct": ok, "accuracy": round(ok / n, 3) if n else None,
+                "ci95": [round(ci[0], 3), round(ci[1], 3)] if ci else None}
+
+    buckets = {}
+    for label, lo, hi in CONFIDENCE_BUCKETS:
+        items = [x for x in ok_by_conf if lo <= x[0] < hi]
+        if items:
+            buckets[label] = stat(items)
+    thresholds, suggested = [], None
+    for k in range(0, 21):
+        t = round(k * 0.05, 2)
+        items = [x for x in ok_by_conf if x[0] >= t - 1e-9]
+        if not items:
+            continue
+        st = {"threshold": t, **stat(items)}
+        lower = wilson_interval(st["correct"], st["reviewed"])[0]
+        measured = lower if conservative else st["correct"] / st["reviewed"]
+        st["meets_target"] = st["reviewed"] >= min_samples and measured >= target
+        thresholds.append(st)
+        if suggested is None and st["meets_target"]:
+            suggested = st
+    if suggested:
+        sug = {"auto_apply_min_confidence": suggested["threshold"], "accuracy": suggested["accuracy"],
+               "reviewed": suggested["reviewed"], "ci95": suggested["ci95"]}
+    else:
+        best = max((t["reviewed"] for t in thresholds), default=0)
+        reason = (f"not enough data: no threshold has {min_samples}+ reviewed tickets" if best < min_samples
+                  else f"no threshold reaches {target:.0%} accuracy with {min_samples}+ reviewed tickets")
+        sug = {"auto_apply_min_confidence": None, "reason": reason, "reviewed": len(ok_by_conf)}
+    return {"reviewed": reviewed, "without_confidence": reviewed - len(ok_by_conf), "by_confidence": buckets,
+            "at_or_above": thresholds, "suggestion": sug}
+
+
 def _triage_rule(field: str, value):
     """'auto' | 'suggest' | {"auto_apply_min_confidence": 0..1} (a bare number is shorthand)."""
     if value in TRIAGE_MODES:
@@ -1632,24 +1687,9 @@ class Store:
                 self._event(conn, row["project_id"], "triage_corrected", actor, ticket_id=row["id"], field=f,
                             old=ai.get(f), new=changed[f], body=f"was {row[f] if row[f] is not None else '(none)'}")
 
-    def triage_stats(self, slug: str, since: str | None = None) -> dict:
-        """NEON-24/NEON-104: how often the AI's triage stood, measured on reviewed tickets only.
-
-        Scope: AI-triaged tickets created since `since`, excluding those closed as duplicate. A ticket
-        is *reviewed* when a human left a signal: a `triage_corrected` event (it set a triage field,
-        even back to the AI's value), or `needs_review` cleared (`--reviewed`) by another agent than
-        the one that triaged it. Editing unrelated fields (status, assignee...) is no review. The rest
-        is *unreviewed*: unknown quality, never counted as correct. A field is corrected when its latest
-        `triage_corrected` event set a value other than the AI's.
-
-        Every summary (overall, per type, per confidence bucket) has `tickets` (all in scope),
-        `reviewed`, `unreviewed`, `review_coverage` (reviewed / tickets), `fully_correct` (reviewed
-        with no field corrected), `accuracy` (fully_correct / reviewed; None with no reviewed ticket),
-        per-field `{corrected, accuracy}` over reviewed tickets, and `uncorrected_rate` (the pre-0.4
-        'accuracy': tickets without a correction / all tickets, unreviewed ones included; kept only for
-        compatibility, do not use it to judge triage quality)."""
-        conn = self.read()
-        project = self._project_row(conn, slug)
+    def _triage_rows(self, conn, project, since: str | None):
+        """(tickets, last, rows): AI-triaged tickets in scope by id, the latest corrected value per
+        (ticket, field), and one (ai_triage, wrong_fields, reviewed) row per ticket (NEON-24/104)."""
         q = ("SELECT id, ai_triage FROM tickets WHERE project_id=? AND ai_triage IS NOT NULL"
              " AND status<>'duplicate'")
         args: list = [project["id"]]
@@ -1680,6 +1720,30 @@ class Store:
         for tid, ai in tickets.items():
             wrong = {f for f in TRIAGE_FIELDS if (tid, f) in last and norm(last[(tid, f)]) != norm(ai.get(f))}
             rows.append((ai, wrong, tid in reviewed_ids))
+        return tickets, last, rows
+
+    def triage_stats(self, slug: str, since: str | None = None) -> dict:
+        """NEON-24/NEON-104: how often the AI's triage stood, measured on reviewed tickets only.
+
+        Scope: AI-triaged tickets created since `since`, excluding those closed as duplicate. A ticket
+        is *reviewed* when a human left a signal: a `triage_corrected` event (it set a triage field,
+        even back to the AI's value), or `needs_review` cleared (`--reviewed`) by another agent than
+        the one that triaged it. Editing unrelated fields (status, assignee...) is no review. The rest
+        is *unreviewed*: unknown quality, never counted as correct. A field is corrected when its latest
+        `triage_corrected` event set a value other than the AI's.
+
+        Every summary (overall, per type, per confidence bucket) has `tickets` (all in scope),
+        `reviewed`, `unreviewed`, `review_coverage` (reviewed / tickets), `fully_correct` (reviewed
+        with no field corrected), `accuracy` (fully_correct / reviewed; None with no reviewed ticket),
+        per-field `{corrected, accuracy}` over reviewed tickets, and `uncorrected_rate` (the pre-0.4
+        'accuracy': tickets without a correction / all tickets, unreviewed ones included; kept only for
+        compatibility, do not use it to judge triage quality)."""
+        conn = self.read()
+        project = self._project_row(conn, slug)
+        tickets, last, rows = self._triage_rows(conn, project, since)
+
+        def norm(v):
+            return "" if v is None else str(v)
 
         def summarise(items) -> dict:
             n = len(items)
@@ -1724,6 +1788,44 @@ class Store:
                 "by_type": {t: s for t, s in by_type.items() if s["tickets"]},
                 "by_confidence": {b: s for b, s in by_conf.items() if s["tickets"]},
                 "common_corrections": common}
+
+    def triage_calibrate(self, slug: str, since: str | None = None, target: float = DEFAULT_CALIBRATION_TARGET,
+                         min_samples: int = DEFAULT_CALIBRATION_MIN_SAMPLES, conservative: bool = False) -> dict:
+        """NEON-106: how accuracy varies with the model's confidence, on reviewed tickets only, and the
+        lowest auto_apply_min_confidence whose reviewed accuracy meets `target`. A suggestion only:
+        nothing is changed. Per threshold t (steps of 0.05) it measures the tickets with confidence >= t,
+        i.e. what the policy would auto-apply. The suggestion is the lowest t with >= `min_samples`
+        reviewed tickets and accuracy >= target (`conservative`: the Wilson interval's lower bound >=
+        target); `not enough data` otherwise. Reviewed tickets below the current threshold were queued
+        for review, a biased sample, so the audit samples (random, NEON-105) are calibrated separately
+        and used as a check on the suggestion."""
+        if isinstance(target, bool) or not isinstance(target, (int, float)) or not 0 < target <= 1:
+            raise Invalid(f"'target' must be a number above 0 and up to 1 (got {json.dumps(target)})")
+        if isinstance(min_samples, bool) or not isinstance(min_samples, int) or min_samples < 1:
+            raise Invalid(f"'min_samples' must be an integer >= 1 (got {json.dumps(min_samples)})")
+        conn = self.read()
+        project = self._project_row(conn, slug)
+        _, _, rows = self._triage_rows(conn, project, since)
+        policy = effective_settings(json.loads(project["settings"] or "{}"))["triage_policy"]
+        reviewed = [(ai.get("confidence"), wrong, bool(ai.get("audit_sample"))) for ai, wrong, rev in rows if rev]
+        scopes = {"any": None, **{f: f for f in POLICY_FIELDS}}
+
+        def view(items, field):
+            ok = [(c, not (wrong if field is None else field in wrong)) for c, wrong, _ in items if c is not None]
+            return _calibration_view(ok, len(items), target, min_samples, conservative)
+
+        return {"project": slug, "since": since, "target": target, "min_samples": min_samples,
+                "criterion": "wilson_lower_bound" if conservative else "accuracy",
+                "reviewed_tickets": len(reviewed), "unreviewed_excluded": len(rows) - len(reviewed),
+                "current_policy": {f: policy.get(f) for f in POLICY_FIELDS},
+                "reviewed": {name: view(reviewed, f) for name, f in scopes.items()},
+                "audit_sample": {name: view([r for r in reviewed if r[2]], f) for name, f in scopes.items()},
+                "note": "Built only from reviewed tickets (unreviewed ones are excluded, never counted as correct)."
+                        " 'any' means no triage field was corrected; the other keys look at one policy field."
+                        " Tickets below the current threshold were reviewed because the policy queued them, so"
+                        " 'reviewed' is a biased sample there; 'audit_sample' (randomly drawn, NEON-105) is the"
+                        " unbiased check above the current threshold and covers nothing below it. This is a"
+                        " suggestion only: change triage_policy on the project settings yourself."}
 
     def claim_ticket(self, key: str, payload: dict, actor: str | None = None, *,
                      if_match: set[int] | None = None, caller: str | None = None) -> dict:
