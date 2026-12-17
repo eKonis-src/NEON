@@ -1598,9 +1598,21 @@ class Store:
                             old=ai.get(f), new=changed[f], body=f"was {row[f] if row[f] is not None else '(none)'}")
 
     def triage_stats(self, slug: str, since: str | None = None) -> dict:
-        """NEON-24: how often the AI's triage stood. A field counts as corrected when its latest
-        `triage_corrected` event set a value other than the AI's (a correction back to the AI's value
-        is not one). AI-triaged tickets created since `since`, excluding those closed as duplicate."""
+        """NEON-24/NEON-104: how often the AI's triage stood, measured on reviewed tickets only.
+
+        Scope: AI-triaged tickets created since `since`, excluding those closed as duplicate. A ticket
+        is *reviewed* when a human left a signal: a `triage_corrected` event (it set a triage field,
+        even back to the AI's value), or `needs_review` cleared (`--reviewed`) by another agent than
+        the one that triaged it. Editing unrelated fields (status, assignee...) is no review. The rest
+        is *unreviewed*: unknown quality, never counted as correct. A field is corrected when its latest
+        `triage_corrected` event set a value other than the AI's.
+
+        Every summary (overall, per type, per confidence bucket) has `tickets` (all in scope),
+        `reviewed`, `unreviewed`, `review_coverage` (reviewed / tickets), `fully_correct` (reviewed
+        with no field corrected), `accuracy` (fully_correct / reviewed; None with no reviewed ticket),
+        per-field `{corrected, accuracy}` over reviewed tickets, and `uncorrected_rate` (the pre-0.4
+        'accuracy': tickets without a correction / all tickets, unreviewed ones included; kept only for
+        compatibility, do not use it to judge triage quality)."""
         conn = self.read()
         project = self._project_row(conn, slug)
         q = ("SELECT id, ai_triage FROM tickets WHERE project_id=? AND ai_triage IS NOT NULL"
@@ -1611,11 +1623,19 @@ class Store:
             args.append(since)
         tickets = {r["id"]: json.loads(r["ai_triage"]) for r in conn.execute(q, args)}
         last: dict[tuple[int, str], str | None] = {}
-        for r in conn.execute("SELECT e.ticket_id, e.field, e.new_value FROM events e JOIN tickets t"
-                              " ON t.id=e.ticket_id WHERE t.project_id=? AND e.kind='triage_corrected'"
+        reviewed_ids: set[int] = set()
+        for r in conn.execute("SELECT e.ticket_id, e.kind, e.field, e.new_value, e.actor FROM events e JOIN tickets t"
+                              " ON t.id=e.ticket_id WHERE t.project_id=? AND (e.kind='triage_corrected'"
+                              " OR (e.kind='ticket_updated' AND e.field='needs_review' AND e.new_value='false'))"
                               " ORDER BY e.id", (project["id"],)):
-            if r["ticket_id"] in tickets:
-                last[(r["ticket_id"], r["field"])] = r["new_value"]
+            tid = r["ticket_id"]
+            if tid not in tickets:
+                continue
+            if r["kind"] == "triage_corrected":
+                last[(tid, r["field"])] = r["new_value"]
+                reviewed_ids.add(tid)
+            elif actor_agent(r["actor"]) != actor_agent(tickets[tid].get("actor")):
+                reviewed_ids.add(tid)  # a human confirmed the triage
 
         def norm(v):
             return "" if v is None else str(v)
@@ -1623,16 +1643,22 @@ class Store:
         rows = []
         for tid, ai in tickets.items():
             wrong = {f for f in TRIAGE_FIELDS if (tid, f) in last and norm(last[(tid, f)]) != norm(ai.get(f))}
-            rows.append((ai, wrong))
+            rows.append((ai, wrong, tid in reviewed_ids))
 
         def summarise(items) -> dict:
             n = len(items)
-            ok = sum(1 for _, wrong in items if not wrong)
+            seen = [wrong for _, wrong, rev in items if rev]
+            r = len(seen)
+            ok = sum(1 for wrong in seen if not wrong)
             fields = {}
             for f in TRIAGE_FIELDS:
-                c = sum(1 for _, wrong in items if f in wrong)
-                fields[f] = {"corrected": c, "accuracy": round((n - c) / n, 3) if n else None}
-            return {"tickets": n, "fully_correct": ok, "accuracy": round(ok / n, 3) if n else None,
+                c = sum(1 for wrong in seen if f in wrong)
+                fields[f] = {"corrected": c, "accuracy": round((r - c) / r, 3) if r else None}
+            uncorrected = sum(1 for _, wrong, _ in items if not wrong)
+            return {"tickets": n, "reviewed": r, "unreviewed": n - r,
+                    "review_coverage": round(r / n, 3) if n else None,
+                    "fully_correct": ok, "accuracy": round(ok / r, 3) if r else None,
+                    "uncorrected_rate": round(uncorrected / n, 3) if n else None,
                     "fields": fields}
 
         def bucket(c) -> str:
@@ -1653,6 +1679,9 @@ class Store:
                                                                            str(kv[0][2])))[:10]]
         overall = summarise(rows)
         return {"project": slug, "since": since, **overall,
+                "note": "accuracy is measured on reviewed tickets only (a human confirmed or corrected the"
+                        " triage); unreviewed tickets are not counted as correct. Read it with review_coverage:"
+                        " a high accuracy at low coverage says little.",
                 "by_type": {t: s for t, s in by_type.items() if s["tickets"]},
                 "by_confidence": {b: s for b, s in by_conf.items() if s["tickets"]},
                 "common_corrections": common}

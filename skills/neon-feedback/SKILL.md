@@ -214,7 +214,11 @@ JSON
   snapshot of your type/urgency/component/release (`ai_triage`) so later human corrections are
   measured (`neon -p <slug> triage stats`). Check those stats now and then: a field or confidence
   bucket with low accuracy, or a frequent entry in `common_corrections` (e.g. urgency P2 → P1), means
-  you should lean the other way or lower your confidence.
+  you should lean the other way or lower your confidence. Read `accuracy` only together with
+  `review_coverage` (and `reviewed` / `unreviewed`): accuracy counts reviewed tickets only, tickets
+  nobody reviewed are not "correct", and tickets that skip review because of your own confidence are
+  mostly unreviewed. `accuracy: null` or a low coverage in a bucket means unknown, not good: never
+  use it as a reason to raise confidence or loosen the triage policy. Ignore `uncorrected_rate`.
 - When the user corrects your classification of a ticket you filed (type, urgency, component,
   release), update it with `--correction` so it counts as a correction of your triage; when you
   re-triage on your own (e.g. raising urgency after more reports), don't.
