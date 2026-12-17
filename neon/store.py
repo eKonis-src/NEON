@@ -1393,22 +1393,28 @@ class Store:
 
         Each entry is {"reporter", "tickets": [{key, title, type, fixed_in, resolution_note}]}: a ticket
         is listed under its own reporter and under every reporter of a report recorded on it or on a
-        ticket merged into it as a duplicate (with that ticket's own reporter). Tickets, fixed_in and
-        resolution_note are as the release recorded them at ship time. Reporter text is free text from
-        outsiders, so it is returned as is (whitespace collapsed); names that differ only in case are one
+        ticket merged into it as a duplicate (with that ticket's own reporter). Tickets, fixed_in,
+        resolution_note and reports are as recorded at ship time (later reports do not count).
+        Reporter text is free text from outsiders, so it is returned as is (whitespace collapsed); names that differ only in case are one
         reporter. `unattributed` counts shipped tickets with no reporter at all. Reporters sort by name."""
         rows = conn.execute(
-            "SELECT t.id, t.key, t.title, t.type, rt.fixed_in, rt.resolution_note FROM release_tickets rt"
-            " JOIN tickets t ON t.id=rt.ticket_id WHERE rt.release_id=? ORDER BY t.id", (release_id,)).fetchall()
+            "SELECT t.id, t.key, t.title, t.type, rt.fixed_in, rt.resolution_note, rt.shipped_at"
+            " FROM release_tickets rt JOIN tickets t ON t.id=rt.ticket_id WHERE rt.release_id=?"
+            " ORDER BY t.id", (release_id,)).fetchall()
         groups: dict[str, dict] = {}
         unattributed = 0
         for r in rows:
             sub = self._merged_subtree(conn, r["id"])
             marks = ",".join("?" * len(sub))
+            # only what was on record when the release shipped: a later report ("still broken") or a
+            # duplicate filed afterwards is not someone who asked for this and got it
+            cut = r["shipped_at"]
             names = [x[0] for x in conn.execute(
-                f"SELECT reporter FROM tickets WHERE id IN ({marks}) ORDER BY id=? DESC, id", (*sub, r["id"]))]
+                f"SELECT reporter FROM tickets WHERE id IN ({marks}) AND (id=? OR created_at<=?)"
+                " ORDER BY id=? DESC, id", (*sub, r["id"], cut, r["id"]))]
             names += [x[0] for x in conn.execute(
-                f"SELECT new_value FROM events WHERE kind='report' AND ticket_id IN ({marks}) ORDER BY id", sub)]
+                f"SELECT e.new_value FROM events e JOIN tickets d ON d.id=e.ticket_id WHERE e.kind='report'"
+                f" AND e.ticket_id IN ({marks}) AND e.ts<=? AND d.created_at<=? ORDER BY e.id", (*sub, cut, cut))]
             seen = set()
             for name in names:
                 name = " ".join((name or "").split())[:200]

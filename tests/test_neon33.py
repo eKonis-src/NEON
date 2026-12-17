@@ -50,6 +50,16 @@ class TestReporters(ShipCase):
         self.assertEqual((first["resolution_note"], first["fixed_in"], first["title"]),
                          ("Fixed login", "pr#1", "Login fails"))
 
+    def test_reports_after_ship_are_excluded(self):
+        k = self.done("Fixed", reporter="dana")
+        self.store.add_report(k, {"feedback": "f", "reporter": "early"})
+        self.ship()
+        self.store.add_report(k, {"feedback": "still broken", "reporter": "late"})
+        dup = self.ticket(title="dup filed later", reporter="later-dup")
+        self.store.update_ticket(dup["key"], {"status": "duplicate", "duplicate_of": k})
+        data = self.store.patchnotes("app", version="1.3.0", by_reporter=True, fmt="json")
+        self.assertEqual([g["reporter"] for g in data["reporters"]], ["dana", "early"])
+
     def test_patchnotes_by_reporter(self):
         k = self.done("Fixed", reporter="dana")
         self.ship()
