@@ -115,18 +115,19 @@ class TestStats(TriageCase):
         self.store.update_ticket(d, {"urgency": "P2"}, actor="bob")
         self.store.update_ticket(a, {"urgency": "P0"}, actor=AI)       # the AI's own change: not counted
         s = self.store.triage_stats("app")
-        self.assertEqual((s["tickets"], s["fully_correct"], s["accuracy"]), (4, 2, 0.5))
-        self.assertEqual(s["fields"]["urgency"], {"corrected": 1, "accuracy": 0.75})
-        self.assertEqual(s["fields"]["type"], {"corrected": 1, "accuracy": 0.75})
-        self.assertEqual(s["fields"]["component"], {"corrected": 1, "accuracy": 0.75})
+        # a was never reviewed: not counted (NEON-104)
+        self.assertEqual((s["tickets"], s["fully_correct"], s["accuracy"]), (4, 1, 0.333))
+        self.assertEqual(s["fields"]["urgency"], {"corrected": 1, "accuracy": 0.667})
+        self.assertEqual(s["fields"]["type"], {"corrected": 1, "accuracy": 0.667})
+        self.assertEqual(s["fields"]["component"], {"corrected": 1, "accuracy": 0.667})
         self.assertEqual(s["fields"]["target_release"], {"corrected": 0, "accuracy": 1.0})
         self.assertEqual(set(s["by_type"]), {"bug", "feature"})
-        self.assertEqual((s["by_type"]["bug"]["tickets"], s["by_type"]["bug"]["accuracy"]), (3, 0.667))
+        self.assertEqual((s["by_type"]["bug"]["tickets"], s["by_type"]["bug"]["accuracy"]), (3, 0.5))
         self.assertEqual(s["by_type"]["feature"]["fields"]["type"]["accuracy"], 0.0)
         self.assertEqual({k: v["tickets"] for k, v in s["by_confidence"].items()},
                          {"0.5-0.7": 2, "0.9-1.0": 1, "none": 1})  # empty buckets are left out
         self.assertEqual(s["by_confidence"]["0.5-0.7"]["accuracy"], 0.0)
-        self.assertEqual(s["by_confidence"]["0.9-1.0"]["accuracy"], 1.0)
+        self.assertIsNone(s["by_confidence"]["0.9-1.0"]["accuracy"])  # only unreviewed tickets
         self.assertEqual(sorted((x["field"], x["from"], x["to"], x["count"]) for x in s["common_corrections"]),
                          [("component", "auth", "ui", 1), ("type", "feature", "bug", 1), ("urgency", "P3", "P1", 1)])
 

@@ -519,8 +519,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help="every project (the default when no project is configured); events carry 'project'")
 
     tr = sub.add_parser("triage", help="AI triage accuracy").add_subparsers(dest="action", required=True)
-    trs = tr.add_parser("stats", help="how often the AI's type/urgency/component/release stood, per field,"
-                                      " per type and per confidence bucket")
+    trs = tr.add_parser("stats", help="how often the AI's type/urgency/component/release stood among tickets a"
+                                      " human reviewed (accuracy), with review coverage, per field, per type and"
+                                      " per confidence bucket; never-reviewed tickets are not counted as correct")
     trs.add_argument("--since", help="tickets created since: 30d, 2w, ISO date (default: all)")
 
     sr = sub.add_parser("suggest-release", help="semver-based release suggestion")
