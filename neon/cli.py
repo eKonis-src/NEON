@@ -532,6 +532,11 @@ def build_parser() -> argparse.ArgumentParser:
     trc.add_argument("--conservative", action="store_true",
                      help="require the 95%% interval's lower bound, not the observed accuracy, to reach the target")
 
+    trp = tr.add_parser("precedents", help="the project's most recent human corrections of AI triage (AI value ->"
+                                           " human value, with the reason when given), newest first; read before"
+                                           " classifying")
+    trp.add_argument("--limit", type=int, help="corrected tickets to return (default 20, max 100)")
+
     sr = sub.add_parser("suggest-release", help="semver-based release suggestion")
     sr.add_argument("--urgency", required=True, choices=["P0", "P1", "P2", "P3"])
     sr.add_argument("--type", required=True)
@@ -774,6 +779,9 @@ def run(argv=None) -> object:
         return c.request("GET", f"/api/v1/projects/{need_project()}/triage/calibrate",
                          query={"since": parse_since(args.since), "target": args.target,
                                 "min_samples": args.min_samples, "conservative": "1" if args.conservative else None})
+    if cmd == "triage" and action == "precedents":
+        return c.request("GET", f"/api/v1/projects/{need_project()}/triage/precedents",
+                         query={"limit": args.limit})
     if cmd == "triage":
         return c.request("GET", f"/api/v1/projects/{need_project()}/triage/stats",
                          query={"since": parse_since(args.since)})

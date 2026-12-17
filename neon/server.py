@@ -35,6 +35,7 @@ from .config import Config, host_name, is_loopback_host
 from .store import (
     DEFAULT_CALIBRATION_MIN_SAMPLES,
     DEFAULT_CALIBRATION_TARGET,
+    DEFAULT_PRECEDENTS,
     TOKEN_PREFIX,
     Invalid,
     NeonError,
@@ -555,6 +556,15 @@ class Handler(BaseHTTPRequestHandler):
             slug, since=self.query.get("since"), target=num("target", float, DEFAULT_CALIBRATION_TARGET),
             min_samples=num("min_samples", int, DEFAULT_CALIBRATION_MIN_SAMPLES),
             conservative=self.query.get("conservative") in ("1", "true")))
+
+    @route("GET", f"/api/v1/projects/{SEG}/triage/precedents")
+    def triage_precedents(self, slug):
+        raw = self.query.get("limit")
+        try:
+            limit = DEFAULT_PRECEDENTS if raw in (None, "") else int(raw)
+        except ValueError:
+            raise Invalid(f"'limit' must be an integer (got {raw!r})") from None
+        self._send(200, self.store.triage_precedents(slug, limit=limit))
 
     @route("GET", f"/api/v1/projects/{SEG}/changes")
     def project_changes(self, slug):
