@@ -6,6 +6,8 @@ Unauthenticated: GET /healthz, /readyz, /version, and /metrics unless NEON_METRI
 (then /metrics needs `Authorization: Bearer` with that token or NEON_TOKEN). The web UI's static
 files (GET / and /ui/*, from NEON_WEB_DIR) are open too: they hold no data, and the page itself
 calls /api/v1 with a token the user enters.
+POST /hooks/github (NEON-37) is the only write without a bearer token: it is off (404) unless
+NEON_GITHUB_WEBHOOK_SECRET is set, and every delivery must be signed with that secret.
 Everything under /api/v1 requires `Authorization: Bearer <token>`: the admin token ($NEON_TOKEN)
 or an active per-actor token (see /api/v1/tokens, admin only). The actor recorded in the audit
 log is derived from the token (its name, or `admin`); an `X-Neon-Actor` header that differs is
@@ -28,7 +30,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import __version__, health
+from . import __version__, github, health
 from . import store as store_mod
 from .backup import last_backup
 from .config import Config, host_name, is_loopback_host
@@ -312,6 +314,9 @@ class Handler(BaseHTTPRequestHandler):
                     if path.startswith("/api/") and not self._authorized():
                         self._send(401, {"error": "missing or invalid bearer token"})
                         return
+                    if path.startswith("/api/") and store_mod.is_reserved_actor(self.headers.get("X-Neon-Actor")):
+                        raise Forbidden("X-Neon-Actor names a reserved integration actor"
+                                        f" ({', '.join(store_mod.RESERVED_ACTORS)}); use your own name")
                     if path == "/metrics" and not self._metrics_authorized():
                         self._send(401, {"error": "missing or invalid bearer token"})
                         return
@@ -403,6 +408,45 @@ class Handler(BaseHTTPRequestHandler):
             age = (datetime.now(timezone.utc) - datetime.fromisoformat(last["created_at"])).total_seconds()
             lines += ["# TYPE neon_backup_age_seconds gauge", f"neon_backup_age_seconds {int(age)}"]
         self._send(200, "\n".join(lines) + "\n", "text/plain; version=0.0.4")
+
+    # ------------------------------------------------------------- GitHub webhook (NEON-37)
+    @route("POST", "/hooks/github")
+    def github_hook(self):
+        """GitHub `pull_request` deliveries. No bearer token (GitHub can't send one): instead the route
+        is off without NEON_GITHUB_WEBHOOK_SECRET and the raw body's X-Hub-Signature-256 is verified
+        before anything is parsed. The body is never logged."""
+        secret = self.cfg.github_webhook_secret
+        if not secret:
+            raise store_mod.NotFound("not found")
+        length = self._content_length()
+        if length > self.cfg.max_body_bytes:
+            raise NeonError(f"request body larger than {self.cfg.max_body_bytes} bytes")
+        self._body_read = True
+        raw = self.rfile.read(length) if length else b""
+        if not github.verify_signature(secret, raw, self.headers.get("X-Hub-Signature-256")):
+            log.warning("github webhook: missing or invalid X-Hub-Signature-256 from %s", self.client_address[0])
+            self._send(401, {"error": "missing or invalid X-Hub-Signature-256"})
+            return
+        event = (self.headers.get("X-GitHub-Event") or "").strip()
+        delivery = (self.headers.get("X-GitHub-Delivery") or "").strip()
+        if not github.EVENT_RE.match(event) or not github.DELIVERY_RE.match(delivery):
+            raise NeonError("missing or malformed X-GitHub-Event / X-GitHub-Delivery header")
+        if event != "pull_request":  # ping (sent when the hook is created) and anything else: acknowledge only
+            self._send(200, {"delivery": delivery, "event": event, "ignored": None if event == "ping" else
+                             "only pull_request events are handled"})
+            return
+        try:
+            payload = json.loads(raw)
+        except (ValueError, UnicodeDecodeError):
+            raise NeonError("request body is not valid JSON (set the webhook's content type to"
+                            " application/json)") from None
+        if not isinstance(payload, dict):
+            raise NeonError("request body must be a JSON object")
+        result = github.handle_pull_request(self.store, clean_json(payload), delivery)
+        changed = ",".join(c["key"] for c in result["changed"]) or "nothing"
+        log.info("github webhook %s: pull_request %s, changed %s%s", delivery, result["action"], changed,
+                 " (replayed)" if result["replayed"] else "")
+        self._send(200, result)
 
     # ------------------------------------------------------------- web UI (static files)
     def _send_static(self, rel: str):
@@ -842,6 +886,9 @@ def main() -> int:
     if not cfg.token:
         log.warning("NEON_TOKEN is not set: API is unauthenticated (localhost only)")
     store = Store(cfg.db_path)
+    for name in store.reserved_tokens():  # NEON-37: tokens created before their name was reserved
+        log.warning("per-actor token %r has a reserved name: it writes under an integration's actor name;"
+                    " revoke it (neon token revoke %s) and create one with another name", name, name)
     httpd = make_server(cfg, store)
     stop = threading.Event()
 

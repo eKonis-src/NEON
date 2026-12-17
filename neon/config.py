@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import ipaddress
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from urllib.parse import urlparse
 
 WEBHOOK_URGENCIES = ("P0", "P1", "P2", "P3")
@@ -94,6 +94,17 @@ def parse_webhook_timeout(raw: str | None) -> float:
     return value
 
 
+def parse_github_secret(raw: str | None) -> str | None:
+    """NEON_GITHUB_WEBHOOK_SECRET (NEON-37): the secret of a GitHub webhook; unset/empty = POST /hooks/github off."""
+    secret = (raw or "").strip()
+    if not secret:
+        return None
+    if len(secret) < 16:
+        raise ValueError("NEON_GITHUB_WEBHOOK_SECRET must be at least 16 characters (generate one with:"
+                         " python3 -c 'import secrets; print(secrets.token_urlsafe(32))')")
+    return secret
+
+
 def parse_positive(name: str, raw: str | None, default: str, kind=float):
     """A positive number from the environment (NEON_REQUEST_TIMEOUT, NEON_MAX_CONNECTIONS)."""
     try:
@@ -156,6 +167,8 @@ class Config:
     allowed_hosts: tuple[str, ...] = ()  # extra Host header names besides loopback (NEON-43)
     public_url: str | None = None  # NEON_PUBLIC_URL: https://host the outside world uses (printed links)
     allow_insecure_http: bool = False  # NEON_ALLOW_INSECURE_HTTP: permit plain HTTP off loopback
+    # NEON-37: secret of the GitHub webhook (POST /hooks/github); None = that route is off (404)
+    github_webhook_secret: str | None = field(default=None, repr=False)
 
     @property
     def public_host(self) -> str | None:
@@ -202,4 +215,5 @@ class Config:
             allowed_hosts=parse_allowed_hosts(env.get("NEON_ALLOWED_HOSTS")),
             public_url=parse_public_url(env.get("NEON_PUBLIC_URL"), insecure) if webhooks else None,
             allow_insecure_http=insecure,
+            github_webhook_secret=parse_github_secret(env.get("NEON_GITHUB_WEBHOOK_SECRET")) if webhooks else None,
         )

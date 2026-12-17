@@ -151,7 +151,7 @@ class TestFuzz(HTTPCase):
     def write_routes(self):
         out = []
         for method, pattern, name in ROUTES:
-            if method == "GET":
+            if method == "GET" or not pattern.pattern.startswith("^/api/"):  # /hooks/github: tests/test_neon37.py
                 continue
             segs = iter(["app", "1.0.0"] if "releases" in pattern.pattern else
                         ["app", "1"] if "/inbox/" in pattern.pattern else

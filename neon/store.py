@@ -57,8 +57,23 @@ SEMVER_RE = re.compile(rf"^{_SV_NUM}\.{_SV_NUM}\.{_SV_NUM}"
 LEGACY_SEMVER_RE = re.compile(r"^([0-9]+)\.([0-9]+)\.([0-9]+)(?:-([0-9A-Za-z.-]+?))?(?:\+([0-9A-Za-z.-]+))?$")
 KEY_RE = re.compile(r"^[A-Z][A-Z0-9]{1,9}-\d+$")
 TOKEN_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,39}$")
-# identities the server derives itself, and words the assignee filter gives a meaning (`me`, `none`)
-RESERVED_TOKEN_NAMES = ("admin", "anonymous", "me", "none")
+# NEON-37: actor names that only an integration writes under (the GitHub webhook records changes as
+# `github`). Nobody else may use them: no per-actor token by these names, and an X-Neon-Actor header
+# naming one is refused (403). Later integrations add their name here.
+RESERVED_ACTORS = ("github",)
+# identities the server derives itself, words the assignee filter gives a meaning (`me`, `none`),
+# and the integration actors
+RESERVED_TOKEN_NAMES = ("admin", "anonymous", "me", "none", *RESERVED_ACTORS)
+
+
+def is_reserved_actor(value: str | None) -> bool:
+    """True if the identity part of `value` is a reserved integration actor: `github` (any case,
+    trimmed), alone or annotated as "github (via x)". Labels like "GitHub Actions" or "github-actions"
+    are other names and stay allowed."""
+    v = (value or "").strip().casefold()
+    if v.endswith(")") and "(" in v:
+        v = v.split("(", 1)[0].strip()
+    return v in RESERVED_ACTORS
 TOKEN_PREFIX = "neon_"
 LAST_USED_RESOLUTION = timedelta(minutes=1)
 IDEMPOTENCY_TTL = timedelta(hours=24)  # NEON-62: how long an Idempotency-Key replays its first result
@@ -2797,7 +2812,13 @@ class Store:
     def _token_out(row: sqlite3.Row) -> dict:
         return {"name": row["name"], "created_at": row["created_at"], "created_by": row["created_by"],
                 "last_used_at": row["last_used_at"], "revoked_at": row["revoked_at"],
-                "active": row["revoked_at"] is None}
+                "active": row["revoked_at"] is None, "reserved": is_reserved_actor(row["name"])}
+
+    def reserved_tokens(self) -> list[str]:
+        """Active per-actor tokens whose name is now a reserved actor (created before NEON-37). They still
+        work, but write under an integration's name: revoke them and create one with another name."""
+        rows = self.read().execute("SELECT name FROM api_tokens WHERE revoked_at IS NULL ORDER BY name")
+        return [r[0] for r in rows if is_reserved_actor(r[0])]
 
     def _token_row(self, conn, name: str) -> sqlite3.Row:
         row = conn.execute("SELECT * FROM api_tokens WHERE name=?", (name,)).fetchone()
@@ -2808,6 +2829,9 @@ class Store:
     def create_token(self, payload: dict, actor: str | None = None) -> dict:
         check_fields(payload, TOKEN_CREATE_FIELDS, ("name",))
         name = _text(payload, "name", required=True, max_len=40)
+        if is_reserved_actor(name):
+            raise Invalid(f"'{name.strip()}' is reserved for an integration (the audit-log actor of"
+                          f" {name.strip().lower()} webhooks); pick another token name")
         if not TOKEN_NAME_RE.match(name):
             raise Invalid("'name' must be 1-40 chars: lowercase letters, digits, '.', '_' or '-',"
                           " starting with a letter or digit")
@@ -2840,6 +2864,9 @@ class Store:
 
     def rotate_token(self, name: str, actor: str | None = None) -> dict:
         """Issue a new secret for `name`; the old one stops working. Re-activates a revoked token."""
+        if is_reserved_actor(name):  # NEON-37: a legacy token by a reserved name may be revoked, not renewed
+            raise Invalid(f"'{name}' is reserved for an integration: it can't be rotated or re-activated;"
+                          " revoke it and create a token with another name")
         token = TOKEN_PREFIX + secrets.token_urlsafe(32)
         with self.tx() as conn:
             rotated_at = self._now()

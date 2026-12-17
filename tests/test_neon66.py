@@ -134,7 +134,8 @@ class TestHTTPAllWriteRoutes(HTTPCase):
             ("POST", "/api/v1/projects/app/inbox/1/resolve", {"status": "ignored", "reason": "r", "bogus": 1}),
         ]
         from neon.server import ROUTES
-        self.assertEqual(len(routes), sum(1 for m, _, _ in ROUTES if m != "GET"), "a write route is not covered")
+        api_writes = sum(1 for m, p, _ in ROUTES if m != "GET" and p.pattern.startswith("^/api/"))
+        self.assertEqual(len(routes), api_writes, "a write route is not covered")  # /hooks/github: test_neon37
         for method, path, body in routes:
             status, err, _ = self.call(method, path, body)
             self.assertEqual(status, 400, (method, path, err))
