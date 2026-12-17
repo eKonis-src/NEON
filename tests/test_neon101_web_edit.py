@@ -58,6 +58,22 @@ class TestWebEditRequests(unittest.TestCase):
         except urllib.error.HTTPError as e:
             return e.code, json.load(e)
 
+    def me_as(self, token):
+        req = urllib.request.Request(self.url + "/api/v1/me")
+        req.add_header("Authorization", f"Bearer {token}")
+        req.add_header("X-Neon-Actor", "web")
+        with urllib.request.urlopen(req) as r:
+            return json.load(r)
+
+    def test_assign_to_me_uses_token_name(self):
+        """'Assign to me' must name the token's person, never the client label `web` (admin token)."""
+        self.assertEqual(self.me_as(self.token)["token_name"], "alice")
+        self.assertIsNone(self.me_as("t0ken")["token_name"])
+        with open(os.path.join(ROOT, "neon", "web", "js", "pages", "ticket.js"), encoding="utf-8") as f:
+            page = f.read()
+        self.assertIn("who?.token_name", page)
+        self.assertNotIn("who?.name", page)
+
     def triaged(self, **kw):
         t = self.store.create_ticket("app", {"title": "Login fails", "type": "bug", "urgency": "P2",
                                              "component": "auth", "target_release": "backlog",

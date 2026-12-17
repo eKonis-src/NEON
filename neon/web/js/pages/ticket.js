@@ -50,7 +50,9 @@ export default {
     const [t, events, releases, stats, who] = await Promise.all([
       api.ticket(ctx.params.key), api.ticketEvents(ctx.params.key), api.releases(ctx.project),
       api.stats(ctx.project), api.me().catch(() => null)]);
-    const me = who?.name || '';
+    // Only a per-actor token names a person: with the admin token `name` is the client's X-Neon-Actor
+    // (`web`), so 'Assign to me' is offered only when the caller has a token name.
+    const me = who?.token_name || '';
     const components = Object.keys(stats.by_component || {}).filter((c) => c && c !== 'unset');
     document.title = `${t.key} ${t.title} · NEON`;
     const field = (label, value) => (value || value === 0 ? html`<div class="kv"><dt>${label}</dt><dd>${value}</dd></div>` : '');
