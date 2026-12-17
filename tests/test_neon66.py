@@ -125,6 +125,8 @@ class TestHTTPAllWriteRoutes(HTTPCase):
             ("POST", f"/api/v1/tickets/{k}/links", {"to": other["key"], "kind": "relates", "bogus": 1}),
             ("POST", f"/api/v1/tickets/{k}/links/remove", {"to": other["key"], "kind": "relates", "bogus": 1}),
             ("POST", f"/api/v1/tickets/{k}/reports", {"feedback": "f", "bogus": 1}),
+            ("POST", f"/api/v1/tickets/{k}/watch", {"bogus": 1}),
+            ("POST", f"/api/v1/tickets/{k}/unwatch", {"bogus": 1}),
             ("POST", tok, {"name": "carol", "bogus": 1}),
             ("POST", f"{tok}/bob/revoke", {"bogus": 1}),
             ("POST", f"{tok}/bob/rotate", {"bogus": 1}),

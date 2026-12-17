@@ -488,7 +488,7 @@ class Handler(BaseHTTPRequestHandler):
     def project_events(self, slug):
         q = self.query
         self._send(200, self.store.events(slug, since=q.get("since"), after_id=q.get("after_id"),
-                                          limit=q.get("limit")))
+                                          limit=q.get("limit"), watcher=self._watcher_query()))
 
     @route("GET", f"/api/v1/projects/{SEG}/suggest-release")
     def project_suggest(self, slug):
@@ -573,7 +573,7 @@ class Handler(BaseHTTPRequestHandler):
     @route("POST", f"/api/v1/projects/{SEG}/tickets")
     def tickets_create(self, slug):
         body = self._json_body()
-        self._create(201, self.store.create_ticket, slug, body, self.actor, body=body)
+        self._create(201, lambda: self.store.create_ticket(slug, body, self.actor, caller=self.caller), body=body)
 
     @route("GET", f"/api/v1/projects/{SEG}/tickets/similar")
     def tickets_similar(self, slug):
@@ -613,7 +613,8 @@ class Handler(BaseHTTPRequestHandler):
     @route("GET", "/api/v1/events")
     def events_all(self):
         q = self.query
-        self._send(200, self.store.events(since=q.get("since"), after_id=q.get("after_id"), limit=q.get("limit")))
+        self._send(200, self.store.events(since=q.get("since"), after_id=q.get("after_id"), limit=q.get("limit"),
+                                          watcher=self._watcher_query()))
 
     @route("GET", f"/api/v1/tickets/{SEG}")
     def ticket_get(self, key):
@@ -649,6 +650,27 @@ class Handler(BaseHTTPRequestHandler):
         body = self._json_body()
         store_mod.check_fields(body, store_mod.COMMENT_FIELDS, ("body",))
         self._create(201, self.store.add_comment, key, body["body"], self.actor, body=body)
+
+    @route("POST", f"/api/v1/tickets/{SEG}/watch")
+    def ticket_watch(self, key):
+        """Start watching (NEON-96); `watcher` defaults to the caller, `me` means the caller."""
+        self._send(200, self.store.watch_ticket(key, self._me_watcher(self._json_body()), self.actor,
+                                                caller=self.caller))
+
+    @route("POST", f"/api/v1/tickets/{SEG}/unwatch")
+    def ticket_unwatch(self, key):
+        self._send(200, self.store.unwatch_ticket(key, self._me_watcher(self._json_body()), self.actor,
+                                                  caller=self.caller))
+
+    def _me_watcher(self, body: dict) -> dict:
+        if isinstance(body.get("watcher"), str) and body["watcher"].strip() == "me":
+            body["watcher"] = self.caller
+        return body
+
+    def _watcher_query(self) -> str | None:
+        """`watcher=me|NAME` on the events routes (NEON-96): events on tickets that identity watches."""
+        w = (self.query.get("watcher") or "").strip()
+        return None if not w else self.caller if w == "me" else w
 
     @route("POST", f"/api/v1/tickets/{SEG}/links")
     def ticket_link(self, key):
@@ -759,11 +781,12 @@ class Server(ThreadingHTTPServer):
 
 
 def make_server(cfg: Config, store: Store | None = None, webhooks: WebhookDispatcher | None = None) -> Server:
-    """Bind the server. With NEON_WEBHOOK_URLS set (or `webhooks` given) a started dispatcher is
-    registered as a store listener and exposed as `server.webhooks`."""
+    """Bind the server. With NEON_WEBHOOK_URLS or NEON_WEBHOOK_WATCH_URLS set (or `webhooks` given) a
+    started dispatcher is registered as a store listener and exposed as `server.webhooks`."""
     store = store or Store(cfg.db_path)
-    if webhooks is None and cfg.webhook_urls:
-        webhooks = WebhookDispatcher(cfg.webhook_urls, cfg.webhook_min_urgency, cfg.webhook_timeout)
+    if webhooks is None and (cfg.webhook_urls or cfg.webhook_watch_urls):
+        webhooks = WebhookDispatcher(cfg.webhook_urls, cfg.webhook_min_urgency, cfg.webhook_timeout,
+                                     watch_urls=cfg.webhook_watch_urls)
     if webhooks is not None:
         store.add_listener(webhooks.start())
     handler = type("BoundHandler", (Handler,), {"store": store, "cfg": cfg, "webhooks": webhooks,

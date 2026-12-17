@@ -19,6 +19,7 @@ skills, the CLI, the HTTP API and operations. For a short introduction and a Qui
 - [CLI](#cli)
 - [HTTP API](#http-api)
   - [Duplicates](#duplicates)
+  - [Watchers](#watchers)
   - [Polling for changes](#polling-for-changes)
 - [Operations](#operations): health, metrics access, connection limits, backups, webhooks
 - [Development](#development)
@@ -485,6 +486,10 @@ neon ticket claim APP-12 [--assignee bob] [--comment ...]   # atomically take an
                                                 # in_progress + assignee; 409 if someone else holds it or it isn't open
 neon ticket unclaim APP-12 [--comment ...] [--force]   # release a claim: back to open, assignee cleared; only the
                                                 # holder (409 otherwise) unless --force; logged as claim_released
+neon ticket watch APP-12 [--watcher bob]        # be told about APP-12's assignment, comments and status changes
+                                                # (watch webhooks, `updates --mine`); default watcher: you
+neon ticket unwatch APP-12 [--watcher bob --force]   # stop watching; removing someone else needs --force (409)
+                                                # assignee and creator watch automatically (see Watchers)
 neon ticket update APP-12 --assignee bob --steal  # take over an in_progress ticket claimed by someone else: without
                                                 # --steal that is 409; logged as claim_taken_over (old + new holder)
 neon ticket update APP-12 --add-tag ux,login --remove-tag triage   # edit tags without resending the list
@@ -507,6 +512,8 @@ neon ticket update APP-15 --status duplicate --duplicate-of APP-12   # merges AP
 neon updates --since 24h                        # audit-log activity feed, one line per event on a terminal
 neon updates --after-event 1234                 # events after id 1234, oldest first (gap-free polling cursor)
 neon updates --all-projects --since 24h         # every project (the default when no project is configured)
+neon updates --mine [--since 7d]                # digest: only events on tickets you watch, across all projects
+                                                # unless -p is given (default --since 24h; --after-event works too)
 neon suggest-release --urgency P2 --type feature [--include-prereleases]   # pre-releases are skipped by default
 neon release list | create 1.1.0 | update 1.1.0 --status in_progress | ship 1.1.0 --carry-over-to 1.1.1
                                                 # ship needs an existing release (404 otherwise); --create to make it on the fly
@@ -567,14 +574,14 @@ surrogate (`"\ud800"`) anywhere in a JSON body → 400 (`invalid character ... N
 | `GET, POST /api/v1/projects` | list / create |
 | `GET, PATCH /api/v1/projects/{slug}` | brief, state, version, name, repo_url, `settings`. GET returns the effective settings; PATCH `{"settings": {...}}` merges by key: a key replaces that setting, `null` resets it to the default, and a dotted key (`"triage_policy.urgency": 0.8`) sets or resets one field. Unknown keys / invalid values → 400. Also accepted on `POST /api/v1/projects` |
 | `GET /api/v1/projects/{slug}/summary?stale_days=7` | dashboard, plus `attention` (≤50 items `{kind, key, title, urgency, status, target_release, detail}`, sorted by urgency then kind) and `attention_counts` per kind (uncapped). Kinds: `urgent_not_started` (P0/P1 still open), `urgent_unassigned` (active P0/P1, no assignee), `stale_blocked` (blocked, no update for more than `stale_days`, 1–365, default 7), `stale_in_progress` (in_progress, no update for more than `stale_days`: likely an abandoned claim; release it with `unclaim`), `released_target` / `cancelled_target` (active, targeting a released / cancelled release), `no_release` (active, no target release; `backlog` counts as scheduled). Closed tickets never appear; `most_reported` = top 5 active tickets with `report_count` > 1 |
-| `GET /api/v1/projects/{slug}/events?since=&after_id=&limit=` | activity feed, oldest first. Without `after_id`: the newest `limit` (default 200, max 2000) events; `since` is inclusive (`ts >= since`). `after_id` is a cursor: only events with `id > after_id`, the *oldest* `limit` of them, so passing the last `id` you received pages forward with no gaps or repeats (also on `GET /api/v1/tickets/{key}/events`) |
+| `GET /api/v1/projects/{slug}/events?since=&after_id=&limit=` | activity feed, oldest first. `watcher=NAME\|me`: only events on tickets that identity watches (`me` = the caller, as for `assignee=me`). Without `after_id`: the newest `limit` (default 200, max 2000) events; `since` is inclusive (`ts >= since`). `after_id` is a cursor: only events with `id > after_id`, the *oldest* `limit` of them, so passing the last `id` you received pages forward with no gaps or repeats (also on `GET /api/v1/tickets/{key}/events`) |
 | `GET /api/v1/projects/{slug}/suggest-release?urgency=&type=&include_prereleases=1` | release suggestion: `suggested_release`, `kind` (hotfix/patch/minor/backlog), `reasoning`, `release_exists`/`release_status`, `planned_releases`, `skipped_prereleases` (planned pre-releases not considered unless `include_prereleases=1`) |
 | `GET /api/v1/projects/{slug}/triage/stats?since=` | AI triage accuracy over AI-triaged tickets (those with `ai_triage`) created since `since` (default: all), excluding tickets closed as duplicate: `tickets`, `reviewed` (a human confirmed via `needs_review` cleared, or corrected, the triage), `unreviewed`, `review_coverage` (reviewed / tickets), `fully_correct` (reviewed with no field corrected), `accuracy` (`fully_correct` / `reviewed`; `null` when nothing was reviewed: never-reviewed tickets are not counted as correct), `uncorrected_rate` (legacy: share of all tickets without a correction) and `fields` (`type, urgency, component, target_release` → `{corrected, accuracy}` over reviewed tickets), the same per AI-assigned type (`by_type`) and per confidence bucket (`by_confidence`: `0.0-0.5`, `0.5-0.7`, `0.7-0.9`, `0.9-1.0`, `none`; empty buckets omitted), `audit_sample` (the same summary, over audit samples only: the unbiased estimate), plus the 10 `common_corrections` `{field, from, to, count}`. A field is corrected when its latest `triage_corrected` event set a value other than the AI's |
 | `GET /api/v1/projects/{slug}/patchnotes?version=\|since=&format=md\|json&include_chores=1&draft=1&with_resolution=1` | patch notes; `draft=1` (needs `version`) previews all non-wontfix/duplicate tickets of the version with their status; `with_resolution=1` appends ` — <resolution_note>` to Markdown lines that have one. JSON items include `fixed_in`, `resolution_note`, `current_status` and `reopened`. For a released version (not draft) the notes also list the done tickets recorded when it shipped, as they shipped, even if reopened or retargeted since |
 | `GET, POST /api/v1/projects/{slug}/releases` · `PATCH .../releases/{v}` · `POST .../releases/{v}/ship` | releases (`status: released` only via `.../ship`; POST/PATCH with it → 400; PATCH out of `released` needs `"reopen": true`, else 409; shipping a `cancelled` release needs `"reopen": true` in the ship body, else 409) |
 | `GET, POST /api/v1/projects/{slug}/tickets` | filters: `status, urgency, type, release, component, assignee, tag, needs_review, q, updated_since, sort, limit` (`needs_review=true\|false`: the triage review queue). POST computes `needs_review` from the project's `triage_policy` (an explicit `"needs_review": true\|false` wins) and returns `review_reasons`. `q` is a full-text search (FTS5, porter stemming) over title, description, raw_feedback, component, tags and `notes` (the ticket's comments and the feedback of its `reports`, including those of duplicates merged into it; weighted lowest), every word must match (or equal a ticket key); with `q` results are ordered by relevance (`sort=relevance`, the default then) and carry a `score` (bm25, higher = better); `sort=relevance\|urgency\|updated\|created\|reports` (reports = most reported first), or a comma-separated multi-key order over `release, urgency, status, type, created, updated, reports, key` (natural order: earliest version first with `backlog` then no version last, most urgent, workflow order, A–Z, newest, most reported, lowest key; prefix `-` to reverse), e.g. `sort=release,urgency`. `release` takes several comma-separated values; besides versions: `backlog`, `unset` (no target) and `none`/`unscheduled` (either). `updated_since` is inclusive (`updated_at >= updated_since`), see *Polling for changes* |
 | `GET /api/v1/tickets` | tickets across **all projects**: the same filters and sorting as the per-project list, plus `project` (comma list of slugs); every item carries its `project` slug |
-| `GET /api/v1/events?since=&after_id=&limit=` | activity feed across all projects, same rules as the per-project feed; every event carries `project` (per-project and ticket feeds now include it too) |
+| `GET /api/v1/events?since=&after_id=&limit=&watcher=` | activity feed across all projects, same rules as the per-project feed (incl. `watcher=me`, what `neon updates --mine` reads); every event carries `project` (per-project and ticket feeds now include it too) |
 | `assignee` filter (all ticket lists and stats) | comma list of names; `me` = the caller (the per-actor token's name; admin token / no auth: `X-Neon-Actor`, see `GET /api/v1/me`), `none` = unassigned |
 | `GET /api/v1/projects/{slug}/stats` | same filters as the ticket list (`status, urgency, type, release, component, assignee, tag, q, updated_since`): `total` and counts `by_type`, `by_urgency`, `by_status` (every value, zeros included), `by_release` (semver order, `backlog`, then `unset`), `by_component`, plus `versions` (every version known to the project, unfiltered) and `facets` (the same `type`, `urgency`, `status`, `release`, `component` counts with that dimension's own filter left out, for filter pickers) |
 | `GET /api/v1/projects/{slug}/changes?release=` | code changes recorded in tickets' `fixed_in`, newest first: pull/merge request URLs (`kind: pull_request`, `number`), else commit SHAs (`commit`), links or notes. Tickets sharing a pull request are grouped: `{id, kind, url, number, commits, raw, releases, last_at, tickets[]}` |
@@ -590,6 +597,7 @@ surrogate (`"\ud800"`) anywhere in a JSON body → 400 (`invalid character ... N
 | `GET /api/v1/tickets/{key}/brief?format=md\|json&completion_status=in_review\|done` | agent task brief (`text/markdown`, or JSON with the same parts plus `markdown`): ticket fields, project `repo_url`, `branch` (`<key>-<title slug>`), problem, `repro` and `acceptance_criteria` (taken from the description's headings), verbatim `raw_feedback`, `reports`, `comments`, `links`, and `completion` (`status`, `source`: `project` setting or `override`, `rule`, `command`). All ticket-supplied text is in fenced blocks labelled as untrusted data (fences longer than any backtick run inside, so text cannot break out). On the server, not only in the CLI, so the web UI, an MCP server or any client gets the same brief |
 | `POST /api/v1/tickets/{key}/claim` | `{"assignee"?, "comment"?, "expected_version"?}`: atomic claim. Succeeds (200, `status: in_progress`, `assignee` set) only if the ticket is `open` and unassigned, or already assigned to the same assignee (idempotent; a blocked/in_review holder keeps its status); otherwise **409** and nothing changes. Of concurrent claims exactly one wins. A plain `PATCH` can't bypass a claim: changing the `assignee` of an `in_progress` ticket held by someone other than the caller (the per-actor token's name; admin token / no auth: `X-Neon-Actor`) is **409** unless the body has `"force": true` (CLI `--steal`), admin token included; a forced takeover logs a `claim_taken_over` event (`field: assignee`, `old_value`/`new_value` = old/new holder) besides the usual field change. The holder may hand the ticket off without force. `assignee` defaults to the per-actor token's name (admin token / no auth: `X-Neon-Actor`). Honours `If-Match` (412) |
 | `POST /api/v1/tickets/{key}/unclaim` | `{"comment"?, "expected_version"?, "force"?}`: release a claim. An active, assigned ticket goes back to `open` with no assignee and a `claim_released` event (`old_value` = old holder) is logged. Only the holder (the caller's own name, see `claim`) may do it; anyone else gets **409** unless `"force": true` (admin token included). Unassigned or closed tickets → 409. Honours `If-Match` (412) and returns the `ETag` |
+| `POST /api/v1/tickets/{key}/watch` · `POST .../unwatch` | `{"watcher"?}` (unwatch also `"force"?`): start / stop watching (200 `{key, watcher, watching, changed, watchers}`; idempotent, `changed: false` when nothing changed). `watcher` defaults to the caller's own name (per-actor token name; admin token / no auth: `X-Neon-Actor`), `"me"` means the caller. Anyone may add a watcher; removing someone other than yourself is **409** unless `"force": true`. Logged as `watcher_added` / `watcher_removed` (`field: watchers`); watching does not change the ticket's `version`. `GET /api/v1/tickets/{key}` lists `watchers` (`name`, `reason`: `reporter` \| `assignee` \| `manual`, `since`). See *Watchers* |
 | `POST /api/v1/tickets/{key}/links` · `POST .../links/remove` | `{"to": "KEY", "kind": "relates\|blocks\|regression_of\|duplicate_of"}`: add (201; 409 if it exists) / remove a link. `duplicate_of` must stay in the same project and mirrors the ticket's `duplicate_of` field; `relates` is symmetric |
 | `POST /api/v1/tickets/{key}/reports` | `{"feedback": "...", "source": "...", "reporter": "..."}` (feedback required): another report of the same issue. Increments `report_count`, bumps `updated_at`, logs a `report` event (body = feedback, field = source, new_value = reporter); returns the ticket (201). On a ticket closed as a duplicate the report also counts towards the ticket it duplicates, and `warnings` says so |
 
@@ -639,6 +647,25 @@ report plus every `ticket report` on it), its reports and reporters show up in `
 duplicate, or pointing `duplicate_of` elsewhere, moves its reports back (or on to the new target).
 Report events are never rewritten; the duplicate keeps its own count and history. A `duplicate_of`
 link alone (ticket still open) or closing as `wontfix` does not merge.
+
+### Watchers
+
+Each ticket has a list of watchers: identities told about its assignment, comments and status
+changes, through watch webhooks (`NEON_WEBHOOK_WATCH_URLS`, see *Operations*) and the
+`neon updates --mine` digest. A watcher is a name in the same namespace as `assignee` and
+`assignee=me`: a per-actor token's name, or `X-Neon-Actor` with the admin token / no auth.
+
+- **Assignee** auto-watches whenever it is set (create, update, claim). Reassigning does not remove
+  the previous assignee.
+- **Reporter** auto-watches: the identity that created the ticket (the caller, e.g. `alice` for
+  alice's token, even when an agent sends `X-Neon-Actor: claude`). The free-text `reporter` field
+  (a Slack handle, an email, "Jane from support") is not an identity and does not watch, unless it
+  is exactly the name of an active per-actor token. Free-text reporters are reached through
+  `affected_reporters` instead.
+- Anyone else: `neon ticket watch KEY`. `anonymous` never watches.
+
+Schema 14 adds the `ticket_watchers` table and backfills it from current assignees and from each
+ticket's creator (its `ticket_created` actor, read the same way).
 
 ### Polling for changes
 
@@ -711,6 +738,25 @@ sudo -u neon env $(sudo cat /etc/neon/neon.env | xargs) PYTHONPATH=/opt/neon \
 sudo systemctl start neon
 ```
 
+**Watch webhooks (NEON-96).** `NEON_WEBHOOK_WATCH_URLS` (comma-separated http(s) URLs) receive
+`ticket_assigned` (assignee set to someone; not on unassign), `ticket_commented` and
+`ticket_status_changed`, each with the ticket's `watchers` (names), so a bridge can DM the right
+people. These never go to `NEON_WEBHOOK_URLS`, whatever the urgency, and their `text` has no urgency
+emoji: only the rules below page anyone. Point them at a bridge, not an alert channel. The payload is
+the same shape, with `ticket.assignee` added and, per event, `previous_assignee`, `comment` (full body;
+`text` quotes the first 200 characters) or `previous_status` plus `blocks` (`[{key, status, watchers}]`
+of the active tickets this one blocks, so closing a blocker reaches the people waiting on it). The
+watcher list includes the actor: skip them in your bridge if they should not hear about their own
+change. Same escaping, queue, retries and counters as below.
+
+```json
+{"text": ":bust_in_silhouette: NEON-12 assigned to alice (was bob) by carol: Title (project neon)",
+ "neon": {"event": "ticket_assigned", "project": "neon", "actor": "carol", "ts": "...",
+          "ticket": {"key": "NEON-12", "title": "Title", "type": "bug", "urgency": "P2", "status": "open",
+                     "target_release": "0.4.0", "assignee": "alice"},
+          "watchers": ["dave", "bob", "alice"], "previous_assignee": "bob"}}
+```
+
 **Webhooks.** NEON can POST to one or more URLs when an urgent ticket arrives, so a P0 filed at
 3am does not wait for someone to ask. It notifies on:
 
@@ -725,6 +771,7 @@ channel and add it to `/etc/neon/neon.env`, then `sudo systemctl restart neon`:
 NEON_WEBHOOK_URLS=https://hooks.slack.com/services/T000/B000/XXXX   # comma-separate several URLs
 NEON_WEBHOOK_MIN_URGENCY=P1   # P0 = only critical
 NEON_WEBHOOK_TIMEOUT=5        # seconds per attempt
+NEON_WEBHOOK_WATCH_URLS=https://bridge.example.com/neon   # watch events only (see above); empty = off
 ```
 
 Only `http`/`https` URLs are accepted; the server refuses to start on a bad value. Each event is
