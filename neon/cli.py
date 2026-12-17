@@ -524,6 +524,14 @@ def build_parser() -> argparse.ArgumentParser:
                                       " per confidence bucket; never-reviewed tickets are not counted as correct")
     trs.add_argument("--since", help="tickets created since: 30d, 2w, ISO date (default: all)")
 
+    trc = tr.add_parser("calibrate", help="suggest an auto_apply_min_confidence: accuracy by confidence on reviewed"
+                                          " tickets only (audit samples apart), with intervals; suggestion only")
+    trc.add_argument("--since", help="tickets created since: 30d, 2w, ISO date (default: all)")
+    trc.add_argument("--target", type=float, help="accuracy to reach, 0..1 (default 0.9)")
+    trc.add_argument("--min-samples", type=int, help="reviewed tickets needed before suggesting (default 30)")
+    trc.add_argument("--conservative", action="store_true",
+                     help="require the 95%% interval's lower bound, not the observed accuracy, to reach the target")
+
     sr = sub.add_parser("suggest-release", help="semver-based release suggestion")
     sr.add_argument("--urgency", required=True, choices=["P0", "P1", "P2", "P3"])
     sr.add_argument("--type", required=True)
@@ -762,6 +770,10 @@ def run(argv=None) -> object:
         since = args.since or (None if cursor is not None else "24h")
         path = "/api/v1/events" if args.all_projects or not project else f"/api/v1/projects/{need_project()}/events"
         return c.request("GET", path, query={"since": parse_since(since), "after_id": cursor, "limit": args.limit})
+    if cmd == "triage" and action == "calibrate":
+        return c.request("GET", f"/api/v1/projects/{need_project()}/triage/calibrate",
+                         query={"since": parse_since(args.since), "target": args.target,
+                                "min_samples": args.min_samples, "conservative": "1" if args.conservative else None})
     if cmd == "triage":
         return c.request("GET", f"/api/v1/projects/{need_project()}/triage/stats",
                          query={"since": parse_since(args.since)})

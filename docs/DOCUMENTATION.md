@@ -322,6 +322,22 @@ correction / all tickets), kept for compatibility only. A human confirming a tic
 `needs_review` is already false (`--reviewed`) records a `triage_confirmed` event and counts as a
 review (the triaging agent confirming its own ticket does not). `audit_sample` is the same summary
 over the randomly drawn audit samples only (NEON-105).
+`neon triage calibrate [--since 30d] [--target 0.9] [--min-samples 30] [--conservative]` (NEON-106)
+suggests an `auto_apply_min_confidence`; it never changes a setting. It uses reviewed tickets only
+(unreviewed ones are excluded) and reports, per confidence bucket and per threshold in steps of 0.05
+(`at_or_above`: what the policy would auto-apply at that threshold), the number of reviewed tickets,
+the accuracy and a 95% Wilson interval (`ci95`). The suggestion is the lowest threshold with at least
+`--min-samples` reviewed tickets whose accuracy reaches `--target`; otherwise `auto_apply_min_confidence`
+is `null` with a reason ("not enough data..."). `--conservative` requires the interval's lower bound to
+reach the target. The target and minimum are flags (defaults 0.9 and 30), not project settings: it is a
+question to ask, not a policy. It is computed for `any` (no triage field corrected) and for each policy
+field (`type`, `urgency`, `target_release`), since the policy is per field; `current_policy` is echoed
+for comparison. Tickets below the current threshold were reviewed because the policy queued them, a
+biased sample, so the `audit_sample` block repeats the whole calibration over the random audit samples
+only: that is the unbiased check, but it only covers confidences the policy auto-applies. Trust a
+suggestion most when both blocks agree. A more automatic loop (raising `triage_audit_rate` while data is
+thin) is deliberately not done: change `triage_audit_rate` and `triage_policy` yourself. API:
+`GET /api/v1/projects/{slug}/triage/calibrate?since=&target=&min_samples=&conservative=1`.
 Release suggestions start from a semver rule (`neon suggest-release`) that Claude can override
 with a stated reason:
 
@@ -472,6 +488,7 @@ neon ticket update APP-12 --status in_review --expect-version 7    # alias --if-
 neon ticket link APP-12 APP-15 --kind blocks    # kinds: relates, blocks, regression_of, duplicate_of
 neon ticket unlink APP-12 APP-15 --kind blocks  # links show up in `ticket show` (both directions)
 neon ticket update APP-12 --urgency P1 --correction   # you are the triaging agent, but the user corrected it
+neon triage calibrate --target 0.9               # suggested auto_apply_min_confidence from reviewed tickets (suggestion only)
 neon triage stats --since 30d                    # AI triage accuracy on reviewed tickets + review coverage, per field/type/confidence bucket
 neon ticket report APP-12 --feedback "<verbatim>" --source email --reporter bob   # duplicate report: report_count+1
 neon ticket update APP-15 --status duplicate --duplicate-of APP-12   # merges APP-15's reports into APP-12 (reopen to undo)
