@@ -561,6 +561,11 @@ neon patchnotes --version 1.1.0 [--format json] # or --since 14d
 #   afterwards doesn't remove it (JSON: "current_status", "reopened": true; shipped fixed_in/resolution)
 neon patchnotes --version 1.1.0 --draft         # preview: all tickets of 1.1.0 (not wontfix/duplicate), with status
 neon patchnotes --version 1.1.0 --with-resolution  # append " — <resolution note>" to lines that have one (combines with --draft)
+neon patchnotes --version 1.1.0 --by-reporter [--format json]  # NEON-33: per reporter, the shipped tickets they reported
+#   (own reporter, reports on the ticket, reports on duplicates merged into it) with fixed_in and resolution notes, as
+#   shipped. Shipped version only (400 otherwise). Holds reporter text (names, emails): never in public notes, which
+#   never include it. `release ship` returns the same `reporters` + `unattributed_ticket_count`. The neon-release skill
+#   drafts a "you asked, we shipped" message per reporter from it, shows it, and never sends.
 neon inbox add --text "<verbatim>" [--source slack --reporter jane --link URL --external-id ID]   # --text - reads stdin
 neon inbox list [--status pending|filed|merged|ignored|resolved|all] [--sort oldest|newest] [--limit 50]
 neon inbox show 12
@@ -604,7 +609,7 @@ surrogate (`"\ud800"`) anywhere in a JSON body → 400 (`invalid character ... N
 | `GET /api/v1/projects/{slug}/events?since=&after_id=&limit=` | activity feed, oldest first. `watcher=NAME\|me`: only events on tickets that identity watches (`me` = the caller, as for `assignee=me`). Without `after_id`: the newest `limit` (default 200, max 2000) events; `since` is inclusive (`ts >= since`). `after_id` is a cursor: only events with `id > after_id`, the *oldest* `limit` of them, so passing the last `id` you received pages forward with no gaps or repeats (also on `GET /api/v1/tickets/{key}/events`) |
 | `GET /api/v1/projects/{slug}/suggest-release?urgency=&type=&include_prereleases=1` | release suggestion: `suggested_release`, `kind` (hotfix/patch/minor/backlog), `reasoning`, `release_exists`/`release_status`, `planned_releases`, `skipped_prereleases` (planned pre-releases not considered unless `include_prereleases=1`) |
 | `GET /api/v1/projects/{slug}/triage/stats?since=` | AI triage accuracy over AI-triaged tickets (those with `ai_triage`) created since `since` (default: all), excluding tickets closed as duplicate: `tickets`, `reviewed` (a human confirmed via `needs_review` cleared, or corrected, the triage), `unreviewed`, `review_coverage` (reviewed / tickets), `fully_correct` (reviewed with no field corrected), `accuracy` (`fully_correct` / `reviewed`; `null` when nothing was reviewed: never-reviewed tickets are not counted as correct), `uncorrected_rate` (legacy: share of all tickets without a correction) and `fields` (`type, urgency, component, target_release` → `{corrected, accuracy}` over reviewed tickets), the same per AI-assigned type (`by_type`) and per confidence bucket (`by_confidence`: `0.0-0.5`, `0.5-0.7`, `0.7-0.9`, `0.9-1.0`, `none`; empty buckets omitted), `audit_sample` (the same summary, over audit samples only: the unbiased estimate), plus the 10 `common_corrections` `{field, from, to, count}`. A field is corrected when its latest `triage_corrected` event set a value other than the AI's |
-| `GET /api/v1/projects/{slug}/patchnotes?version=\|since=&format=md\|json&include_chores=1&draft=1&with_resolution=1` | patch notes; `draft=1` (needs `version`) previews all non-wontfix/duplicate tickets of the version with their status; `with_resolution=1` appends ` — <resolution_note>` to Markdown lines that have one. JSON items include `fixed_in`, `resolution_note`, `current_status` and `reopened`. For a released version (not draft) the notes also list the done tickets recorded when it shipped, as they shipped, even if reopened or retargeted since |
+| `GET /api/v1/projects/{slug}/patchnotes?version=\|since=&format=md\|json&include_chores=1&draft=1&with_resolution=1&by_reporter=1` | patch notes; `draft=1` (needs `version`) previews all non-wontfix/duplicate tickets of the version with their status; `with_resolution=1` appends ` — <resolution_note>` to Markdown lines that have one; `by_reporter=1` (shipped `version` only) returns `reporters: [{reporter, tickets: [{key, title, type, fixed_in, resolution_note}]}]` instead (NEON-33). JSON items include `fixed_in`, `resolution_note`, `current_status` and `reopened`. For a released version (not draft) the notes also list the done tickets recorded when it shipped, as they shipped, even if reopened or retargeted since |
 | `GET, POST /api/v1/projects/{slug}/releases` · `PATCH .../releases/{v}` · `POST .../releases/{v}/ship` | releases (`status: released` only via `.../ship`; POST/PATCH with it → 400; PATCH out of `released` needs `"reopen": true`, else 409; shipping a `cancelled` release needs `"reopen": true` in the ship body, else 409) |
 | `GET, POST /api/v1/projects/{slug}/tickets` | filters: `status, urgency, type, release, component, assignee, tag, needs_review, q, updated_since, sort, limit` (`needs_review=true\|false`: the triage review queue). POST computes `needs_review` from the project's `triage_policy` (an explicit `"needs_review": true\|false` wins) and returns `review_reasons`. `q` is a full-text search (FTS5, porter stemming) over title, description, raw_feedback, component, tags and `notes` (the ticket's comments and the feedback of its `reports`, including those of duplicates merged into it; weighted lowest), every word must match (or equal a ticket key); with `q` results are ordered by relevance (`sort=relevance`, the default then) and carry a `score` (bm25, higher = better); `sort=relevance\|urgency\|updated\|created\|reports` (reports = most reported first), or a comma-separated multi-key order over `release, urgency, status, type, created, updated, reports, key` (natural order: earliest version first with `backlog` then no version last, most urgent, workflow order, A–Z, newest, most reported, lowest key; prefix `-` to reverse), e.g. `sort=release,urgency`. `release` takes several comma-separated values; besides versions: `backlog`, `unset` (no target) and `none`/`unscheduled` (either). `updated_since` is inclusive (`updated_at >= updated_since`), see *Polling for changes* |
 | `GET /api/v1/tickets` | tickets across **all projects**: the same filters and sorting as the per-project list, plus `project` (comma list of slugs); every item carries its `project` slug |
@@ -799,6 +804,7 @@ NEON_WEBHOOK_URLS=https://hooks.slack.com/services/T000/B000/XXXX   # comma-sepa
 NEON_WEBHOOK_MIN_URGENCY=P1   # P0 = only critical
 NEON_WEBHOOK_TIMEOUT=5        # seconds per attempt
 NEON_WEBHOOK_WATCH_URLS=https://bridge.example.com/neon   # watch events only (see above); empty = off
+NEON_WEBHOOK_SHIPPED_URLS=https://bridge.example.com/neon-shipped   # ticket_shipped only (see below); empty = off
 ```
 
 Only `http`/`https` URLs are accepted; the server refuses to start on a bad value. Each event is
@@ -821,6 +827,14 @@ API. Each delivery is retried 3 times (after 0.5s, 2s and 5s) on connection erro
 then logged as a warning. If more than 1000 deliveries are waiting, new ones are dropped and logged.
 Pending deliveries are lost on restart. Logs show only the scheme and host of a URL, because the
 path is the secret. Watch `neon_webhooks_total{result="delivered|failed|dropped"}` in `/metrics`.
+
+**Shipped-ticket webhooks (NEON-33).** `NEON_WEBHOOK_SHIPPED_URLS` (off by default) receive one
+`ticket_shipped` event per ticket when a release ships, with `neon.reporters`: the free-text names of everyone
+who reported it (the ticket's own reporter, its reports, and those of duplicates merged into it), plus
+`neon.ticket` (`key`, `title`, `type`, `fixed_in`, `resolution_note`) and `neon.release`. They never go to
+`NEON_WEBHOOK_URLS` or the watch URLs, whatever the urgency, so nobody is paged; the Slack-style `text` has no
+reporter names and is escaped like the rest. Point them at a bridge you control: reporter values can be
+emails or other contacts.
 
 ### GitHub pull-request webhook
 

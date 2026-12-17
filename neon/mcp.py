@@ -122,7 +122,7 @@ def _ticket_list(s: "Session", a: dict) -> list:
 def _patchnotes(s: "Session", a: dict):
     if not a.get("version") and not a.get("since"):
         raise ValueError("give 'version' (e.g. 1.4.0) or 'since' (e.g. 14d)")
-    flags = {k: "1" for k in ("include_chores", "draft", "with_resolution") if a.get(k)}
+    flags = {k: "1" for k in ("include_chores", "draft", "with_resolution", "by_reporter") if a.get(k)}
     return s.client.request("GET", f"/api/v1/projects/{s.project(a)}/patchnotes", query={
         "version": a.get("version"), "since": parse_since(a.get("since")), "format": a.get("format") or "md", **flags})
 
@@ -212,7 +212,8 @@ TOOLS = [
          " text: review before publishing.",
          _schema({"project": PROJECT, "version": {"type": "string"}, "since": {"type": "string"},
                   "format": {"type": "string", "enum": ["md", "json"]}, "include_chores": {"type": "boolean"},
-                  "draft": {"type": "boolean"}, "with_resolution": {"type": "boolean"}}),
+                  "draft": {"type": "boolean"}, "with_resolution": {"type": "boolean"},
+                  "by_reporter": {"type": "boolean"}}),
          _patchnotes),
     Tool("inbox_list", "List inbox items",
          "Raw feedback queued by integrations (Slack, email, support tools). status: pending (default), filed,"

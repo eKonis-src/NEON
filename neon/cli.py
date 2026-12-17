@@ -599,6 +599,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help="preview: all tickets of --version except wontfix/duplicate, with status")
     pn.add_argument("--with-resolution", action="store_true",
                     help="append ' — <resolution note>' to each Markdown line that has one")
+    pn.add_argument("--by-reporter", action="store_true",
+                    help="shipped --version only: each reporter with the tickets they reported that shipped,"
+                         " with resolution notes (contains reporter text: not for public notes)")
     return p
 
 
@@ -849,7 +852,8 @@ def run(argv=None) -> object:
         return c.request("GET", f"/api/v1/projects/{need_project()}/patchnotes", query={
             "version": args.version, "since": parse_since(args.since), "format": args.format,
             "include_chores": "1" if args.include_chores else None, "draft": "1" if args.draft else None,
-            "with_resolution": "1" if args.with_resolution else None})
+            "with_resolution": "1" if args.with_resolution else None,
+            "by_reporter": "1" if args.by_reporter else None})
     raise SystemExit(f"neon: unknown command {cmd}")
 
 
