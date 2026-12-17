@@ -121,3 +121,7 @@ Everything else is in **[docs/DOCUMENTATION.md](docs/DOCUMENTATION.md)**:
 - [Development](docs/DOCUMENTATION.md#development) and the [code layout](docs/DOCUMENTATION.md#layout)
 
 Release history is in [CHANGELOG.md](CHANGELOG.md).
+
+## License
+
+NEON is licensed under the [Apache License 2.0](LICENSE) (SPDX: `Apache-2.0`).
