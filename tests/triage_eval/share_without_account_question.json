@@ -1,0 +1,14 @@
+{
+  "id": "share-without-account-question",
+  "added_for": "NEON-27",
+  "note": "A user asking how to do something; may hide a docs gap.",
+  "raw_feedback": "Is there a way to share a notebook with someone who doesn't have an Acme Notes account? I looked in the share dialog and the help pages but couldn't figure it out.",
+  "expected": {
+    "type": "question",
+    "urgency_in": [
+      "P2",
+      "P3"
+    ],
+    "duplicate": false
+  }
+}

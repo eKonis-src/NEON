@@ -1,0 +1,31 @@
+{
+  "id": "pdf-export-cuts-images-dup",
+  "added_for": "NEON-27",
+  "note": "Same symptom as an open ticket in different words: record a report, don't file a new ticket.",
+  "seed_tickets": [
+    {
+      "ref": "S1",
+      "title": "PDF export cuts off images wider than the page",
+      "type": "bug",
+      "urgency": "P2",
+      "description": "Images wider than the page are clipped at the right margin in exported PDFs instead of being scaled down."
+    },
+    {
+      "ref": "S2",
+      "title": "Markdown export drops note titles",
+      "type": "bug",
+      "urgency": "P3",
+      "description": "Exported .md files start with the body; the note title is missing."
+    }
+  ],
+  "raw_feedback": "When I export a note to PDF, the large screenshot I pasted gets chopped off on the right side. Smaller images look fine.",
+  "expected": {
+    "type": "bug",
+    "urgency_in": [
+      "P2",
+      "P3"
+    ],
+    "duplicate": true,
+    "duplicate_of": "S1"
+  }
+}

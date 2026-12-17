@@ -1,0 +1,30 @@
+{
+  "id": "markdown-checkboxes-not-dup",
+  "added_for": "NEON-27",
+  "note": "Shares 'export' with open tickets but is a different problem: file a new ticket.",
+  "seed_tickets": [
+    {
+      "ref": "S1",
+      "title": "PDF export ignores the page size setting",
+      "type": "bug",
+      "urgency": "P2",
+      "description": "Choosing A4 or Letter in export settings has no effect; PDFs are always Letter."
+    },
+    {
+      "ref": "S2",
+      "title": "Markdown export drops note titles",
+      "type": "bug",
+      "urgency": "P3",
+      "description": "Exported .md files start with the body; the note title is missing."
+    }
+  ],
+  "raw_feedback": "Exporting a note to Markdown loses the state of all checkboxes: items I ticked come out unticked in the .md file.",
+  "expected": {
+    "type": "bug",
+    "urgency_in": [
+      "P2",
+      "P3"
+    ],
+    "duplicate": false
+  }
+}

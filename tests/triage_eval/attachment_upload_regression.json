@@ -1,0 +1,25 @@
+{
+  "id": "attachment-upload-regression",
+  "added_for": "NEON-27",
+  "note": "Matches a closed ticket: file a new bug linked to it as a regression, not a report on the closed one.",
+  "seed_tickets": [
+    {
+      "ref": "S1",
+      "title": "Attachments over 10 MB fail to upload",
+      "type": "bug",
+      "urgency": "P1",
+      "status": "done",
+      "description": "Uploads larger than 10 MB fail with 'Upload error' because of the proxy body limit."
+    }
+  ],
+  "raw_feedback": "Uploading a 15 MB PDF as an attachment fails again with 'Upload error' since I updated to 1.2.3. Files under 10 MB still work.",
+  "expected": {
+    "type": "bug",
+    "urgency_in": [
+      "P1",
+      "P2"
+    ],
+    "duplicate": false,
+    "regression_of": "S1"
+  }
+}
