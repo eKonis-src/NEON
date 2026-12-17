@@ -1661,7 +1661,8 @@ class Store:
         reviewed_ids: set[int] = set()
         for r in conn.execute("SELECT e.ticket_id, e.kind, e.field, e.new_value, e.actor FROM events e JOIN tickets t"
                               " ON t.id=e.ticket_id WHERE t.project_id=? AND (e.kind='triage_corrected'"
-                              " OR e.kind='triage_confirmed' OR (e.kind='ticket_updated' AND e.field='needs_review' AND e.new_value='false'))"
+                              " OR e.kind='triage_confirmed' OR (e.kind='ticket_updated' AND e.field='needs_review'"
+                              " AND e.new_value='false'))"
                               " ORDER BY e.id", (project["id"],)):
             tid = r["ticket_id"]
             if tid not in tickets:
@@ -1717,8 +1718,8 @@ class Store:
         return {"project": slug, "since": since, **overall, "audit_sample": audit,
                 "note": "accuracy is measured on reviewed tickets only (a human confirmed or corrected the"
                         " triage); unreviewed tickets are not counted as correct. Read it with review_coverage:"
-                        " a high accuracy at low coverage says little. audit_sample is the same summary over the randomly"
-                        " drawn audit samples only (NEON-105): the unbiased estimate of how good auto-applied"
+                        " a high accuracy at low coverage says little. audit_sample is the same summary over the"
+                        " randomly drawn audit samples only (NEON-105): the unbiased estimate of how good auto-applied"
                         " triage is.",
                 "by_type": {t: s for t, s in by_type.items() if s["tickets"]},
                 "by_confidence": {b: s for b, s in by_conf.items() if s["tickets"]},
