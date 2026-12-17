@@ -425,12 +425,22 @@ claude mcp add neon --scope user --env NEON_PROJECT=myapp -- /usr/local/bin/neon
 
 ## Web UI
 
-The server also serves a read-only web UI at `/` (same port, same tokens): a dashboard with the
+The server also serves a web UI at `/` (same port, same tokens): a dashboard with the
 ticket mix by type, filters on priority, version and status and a one-click hand-off to the ticket
 list with those filters applied; a ticket list with filters, search and a two-level ordering
 (for example version, then priority inside each version); ticket details with triage reasoning,
 reports, links and history; releases with patch notes; the pull requests that closed tickets
 (from `fixed_in`); the activity log; and the project brief and state.
+
+From a ticket page you can also **edit tickets** (NEON-101): change status, priority, type, version,
+component and assignee ("Assign to me" fills your token's name) in the *Edit ticket* panel, and add comments.
+On a ticket that AI triage flagged for review, *Triage is correct* confirms it; saving a corrected type,
+priority, component or version confirms it too and is counted as a correction in `neon triage stats`.
+The page uses the same HTTP API and token as the CLI, so the history shows who did it (`alice (via web)`).
+Each save sends the ticket `version` it was drawn from (optimistic concurrency): if someone else saved
+first nothing is overwritten and the page says so. Creating tickets, editing the description and tags, and
+marking duplicates are not in the UI yet (use the CLI or Claude); the edit controls are always shown, and
+a token that may not write gets the server's refusal as a message.
 
 ```bash
 neon ui            # prints http://127.0.0.1:6366/#/<project>/dashboard?token=... ; --open opens it

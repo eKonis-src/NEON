@@ -54,6 +54,7 @@ const p = (slug) => `/projects/${e(slug)}`;
 export const api = {
   // server
   meta: () => get('/meta'),
+  me: () => get('/me'),
 
   // projects
   projects: () => get('/projects'),

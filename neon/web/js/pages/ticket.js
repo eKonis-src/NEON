@@ -2,6 +2,7 @@
 import { html, mount, safeUrl } from '../html.js';
 import { ago, dateTime, humanize, plural, statusLabel } from '../format.js';
 import { markdown } from '../components/markdown.js';
+import { bindEdit, commentForm, editForm, reviewBox } from '../components/ticket-edit.js';
 import { releaseTag, statusTag, typeTag, urgencyTag } from '../components/badges.js';
 
 const LINK_WORDS = {
@@ -46,7 +47,13 @@ export default {
 
   async render(ctx) {
     const { api } = ctx;
-    const [t, events] = await Promise.all([api.ticket(ctx.params.key), api.ticketEvents(ctx.params.key)]);
+    const [t, events, releases, stats, who] = await Promise.all([
+      api.ticket(ctx.params.key), api.ticketEvents(ctx.params.key), api.releases(ctx.project),
+      api.stats(ctx.project), api.me().catch(() => null)]);
+    // Only a per-actor token names a person: with the admin token `name` is the client's X-Neon-Actor
+    // (`web`), so 'Assign to me' is offered only when the caller has a token name.
+    const me = who?.token_name || '';
+    const components = Object.keys(stats.by_component || {}).filter((c) => c && c !== 'unset');
     document.title = `${t.key} ${t.title} · NEON`;
     const field = (label, value) => (value || value === 0 ? html`<div class="kv"><dt>${label}</dt><dd>${value}</dd></div>` : '');
 
@@ -61,6 +68,7 @@ export default {
 
         <div class="ticket-grid">
           <div class="ticket-body">
+            ${reviewBox(t)}
             ${t.resolution_note ? html`<section class="block block-resolution"><h2 class="block-title">Resolution</h2><div class="prose">${markdown(t.resolution_note)}</div></section>` : ''}
             <section class="block"><h2 class="block-title">Description</h2>
               <div class="prose">${t.description ? markdown(t.description) : html`<p class="empty">No description.</p>`}</div></section>
@@ -72,13 +80,15 @@ export default {
             ${t.reports?.length ? html`<section class="block"><h2 class="block-title">Other reports <span class="count">${t.reports.length}</span></h2>
               ${t.reports.map((r) => html`<details class="report"><summary>${r.reporter || r.actor}${r.source ? html` <span class="dim">via ${r.source}</span>` : ''}${r.merged_from ? html` <span class="dim">from ${r.merged_from}</span>` : ''} <time class="dim" datetime="${r.ts}" title="${dateTime(r.ts)}">${ago(r.ts)}</time></summary>
                 <div class="prose quote">${markdown(r.feedback)}</div></details>`)}</section>` : ''}
-            ${t.comments?.length ? html`<section class="block"><h2 class="block-title">Comments <span class="count">${t.comments.length}</span></h2>
-              <ol class="comments">${t.comments.map((c) => html`<li class="comment"><p class="comment-head"><strong>${c.actor}</strong> <time class="dim" datetime="${c.ts}" title="${dateTime(c.ts)}">${ago(c.ts)}</time></p><div class="prose">${markdown(c.body)}</div></li>`)}</ol></section>` : ''}
+            <section class="block"><h2 class="block-title">Comments <span class="count">${t.comments?.length || 0}</span></h2>
+              ${t.comments?.length ? html`<ol class="comments">${t.comments.map((c) => html`<li class="comment"><p class="comment-head"><strong>${c.actor}</strong> <time class="dim" datetime="${c.ts}" title="${dateTime(c.ts)}">${ago(c.ts)}</time></p><div class="prose">${markdown(c.body)}</div></li>`)}</ol>` : html`<p class="empty">No comments yet.</p>`}
+              ${commentForm()}</section>
             <section class="block"><h2 class="block-title">History</h2>
               <ol class="history">${events.map((e) => html`<li class="ev"><time datetime="${e.ts}" title="${dateTime(e.ts)}">${ago(e.ts)}</time> <span class="ev-actor">${e.actor}</span> ${eventLine(e)}</li>`)}</ol></section>
           </div>
 
           <aside class="ticket-side" aria-label="Details">
+            ${editForm(t, { meta: ctx.meta, releases, components, me })}
             <dl class="kvs">
               ${field('Component', t.component)}
               ${field('Assignee', t.assignee || html`<span class="dim">Nobody</span>`)}
@@ -101,5 +111,6 @@ export default {
           </aside>
         </div>
       </article>`);
+    bindEdit(ctx.el, t, { api, me, reload: () => this.render(ctx) });
   },
 };
