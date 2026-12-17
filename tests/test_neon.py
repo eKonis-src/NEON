@@ -19,11 +19,19 @@ from neon.server import make_server  # noqa: E402
 from neon.store import Conflict, Invalid, NotFound, Store  # noqa: E402
 
 
+class NoAudit:
+    """RNG that never draws an audit sample (NEON-105), so tests are not randomly affected."""
+
+    @staticmethod
+    def random():
+        return 0.999
+
+
 class StoreCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.db_path = os.path.join(self.tmp.name, "neon.db")
-        self.store = Store(self.db_path)
+        self.store = Store(self.db_path, rng=NoAudit())
         self.store.create_project({"slug": "app", "key_prefix": "APP", "version": "1.2.3", "brief": "b"})
 
     def tearDown(self):

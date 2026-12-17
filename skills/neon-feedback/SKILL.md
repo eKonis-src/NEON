@@ -248,6 +248,11 @@ not hold feedback back), then:
 - otherwise leave it in the review queue (`neon ticket list --needs-review`, and the `needs_review`
   attention item in `neon summary`) and say so in your report.
 
+A ticket can also be queued with `review_reasons: ["audit sample"]` (`audit_sample: true`) although
+its confidence passed the policy: the server drew it at random to measure how good auto-applied triage
+is. Do not skip, re-triage or "fix" it; ask the user to check it like any other (a plain confirmation
+is a valuable result, so do record it with `--reviewed`).
+
 Never pass `--reviewed` (or `"needs_review": false`) on your own judgement: only after the user's
 explicit confirmation in this conversation.
 
