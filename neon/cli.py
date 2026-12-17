@@ -829,7 +829,13 @@ def run(argv=None) -> object:
         return c.request("POST", f"{base}/{_q(args.version)}/ship", body)
     if cmd == "token":
         if action == "list":
-            return c.request("GET", "/api/v1/tokens")
+            out = c.request("GET", "/api/v1/tokens")
+            for t in out if isinstance(out, list) else []:
+                if t.get("reserved") and t.get("active"):
+                    print(f"neon: warning: token '{t['name']}' has a reserved name (an integration's actor):"
+                          f" revoke it (neon token revoke {t['name']}) and create one with another name",
+                          file=sys.stderr)
+            return out
         if action == "create":
             out = c.request("POST", "/api/v1/tokens", {"name": args.name})
         else:

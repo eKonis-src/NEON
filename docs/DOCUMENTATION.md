@@ -196,6 +196,20 @@ default project in use. A 401 means the token is missing, wrong or revoked.
 Names are 1–40 characters: lowercase letters, digits, `.`, `_`, `-` (`admin`, `anonymous`, `me`
 and `none` are reserved).
 
+**Integration actors (NEON-37).** `github` is reserved for the [GitHub pull-request
+webhook](#github-pull-request-webhook), the only thing that records changes as `github`, so a
+`github` entry in a ticket's history always means GitHub. Any name differing only in case or
+surrounding spaces counts too. Requests can't take that name:
+
+- `neon token create github` (`POST /api/v1/tokens`) → 400 `reserved for an integration`.
+- Any `/api/v1` request whose `X-Neon-Actor` (`--actor`, `NEON_ACTOR`, config `actor`) is `github`,
+  or starts with `github (` / `github ` (`github (via x)`), → 403, with any token and without
+  `NEON_TOKEN`. Use your own name. (`alice (via github)` is still accepted: it is recorded under alice.)
+- A token named `github` created before 0.4.0 is not deleted and keeps working, but the server logs a
+  warning at startup, `neon token list` warns on stderr (JSON: `"reserved": true`), and it can't be
+  rotated or re-activated. Token names can't be changed: revoke it and give its owner a new token with
+  another name (`neon token revoke github && neon token create github-alice`).
+
 ```bash
 neon token list                  # names, created_at/by, last_used_at (updated at most once a minute), revoked_at
 neon token rotate alice          # new secret, the old one stops working at once
@@ -837,6 +851,9 @@ What it does with each delivery:
 - Changes are made by the actor `github` (audit log and ticket history) with a comment naming the PR
   URL and delivery, and fire the usual events, including the watch event `ticket_status_changed`.
   PR text is never stored or followed: it is only scanned for keys.
+- `github` is a reserved actor name: no per-actor token can be named `github` and an `X-Neon-Actor:
+  github` header is refused (403), so only this webhook writes as `github` (see
+  [Tokens](#tokens-and-who-shows-up-in-the-audit-log) for a token by that name made before 0.4.0).
 - Each `X-GitHub-Delivery` is handled once (kept 30 days): a redelivery from GitHub's UI gets the
   first answer again (`"replayed": true`) and changes nothing.
 - The 200 response lists `changed` (`key`, `previous_status`, `status`, `fixed_in`), `skipped`

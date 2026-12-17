@@ -28,9 +28,10 @@ from datetime import datetime, timedelta
 from urllib.parse import urlparse
 
 from . import db
-from .store import CLOSED_STATUSES, Invalid, Store
+from .store import CLOSED_STATUSES, RESERVED_ACTORS, Invalid, Store
 
 ACTOR = "github"
+assert ACTOR in RESERVED_ACTORS  # nobody else can hold a token or send X-Neon-Actor by this name
 MAX_TICKETS_PER_PR = 10
 DELIVERY_TTL = timedelta(days=30)
 OPEN_ACTIONS = ("opened", "reopened", "ready_for_review")
