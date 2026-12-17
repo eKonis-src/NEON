@@ -34,11 +34,11 @@ def sign(body: bytes, secret: str = SECRET) -> str:
 
 
 def pr_payload(action="opened", number=7, title="Fix login", body="", branch="feature", merged=False,
-               draft=False, repo=REPO, full_name="Acme/Widget"):
+               draft=False, repo=REPO, full_name="Acme/Widget", base="main", default_branch="main"):
     return {"action": action, "number": number,
             "pull_request": {"number": number, "html_url": f"{repo}/pull/{number}", "title": title, "body": body,
-                             "draft": draft, "merged": merged, "head": {"ref": branch}},
-            "repository": {"full_name": full_name, "html_url": repo}}
+                             "draft": draft, "merged": merged, "head": {"ref": branch}, "base": {"ref": base}},
+            "repository": {"full_name": full_name, "html_url": repo, "default_branch": default_branch}}
 
 
 class HookCase(unittest.TestCase):
@@ -217,7 +217,8 @@ class TestPullRequests(HookCase):
         for k in (k1, k2):
             self.assertEqual(self.t(k)["status"], "in_review")
         self.assertEqual(self.t(k1)["assignee"], "claude-agent")  # assignee untouched
-        status, out = self.hook(pr_payload(action="closed", merged=True, title=f"{k1}: fix", body=f"Also {k2}."))
+        status, out = self.hook(pr_payload(action="closed", merged=True, title=f"{k1}: fix",
+                                           body=f"Also resolves: {k2}."))
         self.assertEqual([(c["key"], c["previous_status"], c["status"]) for c in out["changed"]],
                          [(k1, "in_review", "done"), (k2, "in_review", "done")])
         t = self.t(k1)
@@ -307,17 +308,17 @@ class TestPullRequests(HookCase):
     def test_fixed_in_naming_something_else_is_left_alone(self):
         k = self.tickets[0]
         self.set_status(k, "in_review", fixed_in=f"{REPO}/pull/3")
-        status, out = self.hook(pr_payload(action="closed", merged=True, body=f"Stacked on #3 ({k})"))
+        status, out = self.hook(pr_payload(action="closed", merged=True, body=f"Fixes {k}"))
         self.assertEqual(out["changed"], [])
         self.assertEqual((self.t(k)["status"], self.t(k)["fixed_in"]), ("in_review", f"{REPO}/pull/3"))
 
     def test_cap_on_tickets_per_pr(self):
         keys = self.tickets[:github.MAX_TICKETS_PER_PR + 1]
-        status, out = self.hook(pr_payload(body=" ".join(keys)))
+        status, out = self.hook(pr_payload(body=" ".join(f"Closes {k}" for k in keys)))
         self.assertEqual(out["changed"], [])
         self.assertIn(f"more than {github.MAX_TICKETS_PER_PR}", out["ignored"])
         self.assertTrue(all(self.t(k)["status"] == "open" for k in keys))
-        status, out = self.hook(pr_payload(body=" ".join(keys[:github.MAX_TICKETS_PER_PR])))
+        status, out = self.hook(pr_payload(body=" ".join(f"fix {k}" for k in keys[:github.MAX_TICKETS_PER_PR])))
         self.assertEqual(len(out["changed"]), github.MAX_TICKETS_PER_PR)
 
     def test_unknown_keys_and_prose(self):
@@ -335,6 +336,31 @@ class TestPullRequests(HookCase):
         self.assertNotIn("instructions", text)
 
 
+    def test_body_mentions_need_a_closing_keyword(self):
+        k1, k2 = self.tickets[:2]
+        status, out = self.hook(pr_payload(body=f"Stacked on #61 ({k1}); see also {k2}."))
+        self.assertEqual((out["changed"], out["ignored"]),
+                         ([], "no ticket key of this repository's projects in the title, body or branch"))
+        self.assertEqual((self.t(k1)["status"], self.t(k2)["status"]), ("open", "open"))
+        status, out = self.hook(pr_payload(body=f"Stacked on {k2}.\n\nFixes {k1}"))
+        self.assertEqual([c["key"] for c in out["changed"]], [k1])
+        self.assertEqual((self.t(k1)["status"], self.t(k2)["status"]), ("in_review", "open"))
+
+    def test_merge_into_other_branch_changes_nothing(self):
+        k = self.tickets[0]
+        self.hook(pr_payload(title=k, base="neon-96-parent"))
+        self.assertEqual(self.t(k)["status"], "in_review")
+        status, out = self.hook(pr_payload(action="closed", merged=True, title=k, base="neon-96-parent"))
+        self.assertEqual((status, out["target_status"], out["changed"]), (200, None, []))
+        self.assertEqual(out["ignored"], "merged into a branch other than the repository's default branch")
+        self.assertEqual(self.t(k)["status"], "in_review")
+        p = pr_payload(action="closed", merged=True, title=k)
+        del p["repository"]["default_branch"]
+        self.assertEqual(self.hook(p)[1]["changed"], [])  # unknown default branch: not done
+        status, out = self.hook(pr_payload(action="closed", merged=True, title=k, base="trunk",
+                                           default_branch="trunk"))
+        self.assertEqual(self.t(k)["status"], "done")
+
 class TestHelpers(unittest.TestCase):
     def test_repo_id(self):
         want = ("github.com", "acme/widget")
@@ -349,7 +375,10 @@ class TestHelpers(unittest.TestCase):
     def test_extract_keys(self):
         p = {"WID", "OTH"}
         self.assertEqual(github.extract_keys("WID-1: x (WID-2)", "fixes WID-3, wid-4, WID-1", "wid-5-thing", p),
-                         ["WID-1", "WID-2", "WID-5", "WID-3"])
+                         ["WID-1", "WID-2", "WID-5", "WID-3"])  # wid-4 has no keyword of its own
+        body = ("Stacked on WID-6, see WID-7. Fixes: wid-8\nCLOSES WID-9 resolved WID-10 prefixes WID-11"
+                " fixesWID-12 Fixed:WID-13 closed\tWID-14")
+        self.assertEqual(github.extract_keys("", body, "", p), ["WID-8", "WID-9", "WID-10", "WID-13", "WID-14"])
         self.assertEqual(github.extract_keys("XWID-1 WID-01 WID-1a ABC-3 WID-", "", "feature/OTH-9", p), ["OTH-9"])
 
 
@@ -381,7 +410,8 @@ class TestReservedActor(HookCase):
         self.assertTrue(set(RESERVED_ACTORS) <= set(RESERVED_TOKEN_NAMES))
         for v in ("github", "GitHub", "  GITHUB ", "github (via claude)", "github(x)"):
             self.assertTrue(is_reserved_actor(v), v)
-        for v in ("githubber", "github-bot", "alice (via github)", "", None, "cli:github"):
+        for v in ("githubber", "github-bot", "alice (via github)", "", None, "cli:github", "GitHub Actions",
+                  "github-actions", "github actions (via ci)"):
             self.assertFalse(is_reserved_actor(v), v)
 
     def test_token_named_github_refused(self):
@@ -403,12 +433,14 @@ class TestReservedActor(HookCase):
             self.assertEqual(self.api("GET", f"/api/v1/tickets/{k}", actor=actor)[0], 403)
         self.assertEqual(self.t(k)["comments"], [])
         self.assertEqual(self.api("PATCH", f"/api/v1/tickets/{k}", {"comment": "hi"}, actor="claude")[0], 200)
+        for actor in ("GitHub Actions", "github-actions"):  # other names, merely similar
+            self.assertEqual(self.api("PATCH", f"/api/v1/tickets/{k}", {"comment": "ci"}, actor=actor)[0], 200)
         # unauthenticated callers still get 401 first, and the webhook itself ignores the header
         self.assertEqual(self.api("GET", "/api/v1/projects", token="nope", actor="github")[0], 401)
         status, _ = self.hook(pr_payload(title=k), headers={"X-Neon-Actor": "github"})
         self.assertEqual(status, 200)
         self.assertEqual({e["actor"] for e in self.store.events(key=k) if e["kind"] == "comment"},
-                         {"admin (via claude)", "github"})
+                         {"admin (via claude)", "admin (via GitHub Actions)", "admin (via github-actions)", "github"})
 
     def test_x_neon_actor_github_refused_without_auth(self):
         self.httpd.RequestHandlerClass.cfg = Config(**{**self.cfg.__dict__, "token": None})

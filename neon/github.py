@@ -5,10 +5,12 @@ Off unless NEON_GITHUB_WEBHOOK_SECRET is set. Every delivery must carry a valid
 parsed. Only `pull_request` events act:
 
 - opened / reopened / ready_for_review (not drafts) -> active tickets go to `in_review`;
-- closed with merged=true -> active tickets go to `done`;
+- closed with merged=true into the repository's default branch -> active tickets go to `done`
+  (a PR merged into another branch, e.g. a stacked PR into its parent, changes nothing);
 - anything else (closed unmerged, edited, synchronize, ...) changes nothing.
 
-Ticket keys are taken from the PR title, body and head branch name with a strict regex, and only
+Ticket keys are taken from the PR title and head branch name, and from the body only after a closing
+keyword (`Fixes NEON-12`, like GitHub's own), with a strict regex, and only
 for projects on this server whose `repo_url` is the PR's repository (normalised host/owner/name).
 Closed tickets (done, wontfix, duplicate) are never touched, so nothing is reopened or moved back;
 a ticket whose `fixed_in` already names something else is left alone; a PR naming more than
@@ -47,6 +49,11 @@ KEY_RE = re.compile(r"(?<![A-Za-z0-9])([A-Z][A-Z0-9]{1,9})-([1-9][0-9]{0,8})(?![
 BRANCH_KEY_RE = re.compile(KEY_RE.pattern, re.IGNORECASE)
 NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,100}$")
 SCAN_LIMITS = {"title": 1024, "body": 65536, "branch": 255}
+# In the body a key counts only right after a closing keyword, as GitHub's own "Fixes #12" (any case,
+# optional colon): passing mentions ("stacked on NEON-96", "see NEON-3") never move a ticket.
+CLOSING_KEYWORDS = ("fix", "fixes", "fixed", "close", "closes", "closed", "resolve", "resolves", "resolved")
+BODY_KEY_RE = re.compile(r"(?<![A-Za-z0-9_])(?:" + "|".join(CLOSING_KEYWORDS) + r")(?:[ \t]*:[ \t]*|[ \t]+)"
+                         r"([A-Za-z][A-Za-z0-9]{1,9})-([1-9][0-9]{0,8})(?![A-Za-z0-9])", re.IGNORECASE)
 
 
 def verify_signature(secret: str, body: bytes, header: str | None) -> bool:
@@ -89,10 +96,11 @@ def repo_id(url: str | None) -> tuple[str, str] | None:
 
 
 def extract_keys(title: str, body: str, branch: str, prefixes) -> list[str]:
-    """Ticket keys (PREFIX-N, uppercased, first occurrence order) with a prefix in `prefixes`."""
+    """Ticket keys (PREFIX-N, uppercased, first occurrence order) with a prefix in `prefixes`: any in the
+    title (uppercase) or branch (any case), and in the body only after a closing keyword."""
     found: list[str] = []
     for text, regex, limit in ((title, KEY_RE, SCAN_LIMITS["title"]), (branch, BRANCH_KEY_RE, SCAN_LIMITS["branch"]),
-                               (body, KEY_RE, SCAN_LIMITS["body"])):
+                               (body, BODY_KEY_RE, SCAN_LIMITS["body"])):
         for prefix, number in regex.findall((text or "")[:limit]):
             key = f"{prefix.upper()}-{number}"
             if prefix.upper() in prefixes and key not in found:
@@ -126,12 +134,15 @@ def parse_pull_request(payload: dict) -> dict:
     if url != f"{repo_url.rstrip('/')}/pull/{number}":
         raise Invalid("pull_request payload: 'pull_request.html_url' is not this repository's pull request URL")
     head = pr.get("head") if isinstance(pr.get("head"), dict) else {}
+    base = pr.get("base") if isinstance(pr.get("base"), dict) else {}
     return {
         "action": action, "number": number, "url": url, "repo": rid,
         "draft": pr.get("draft") is True, "merged": pr.get("merged") is True,
         "title": _str(pr.get("title"), "pull_request.title", required=False),
         "body": _str(pr.get("body"), "pull_request.body", required=False),
         "branch": _str(head.get("ref"), "pull_request.head.ref", required=False),
+        "base": _str(base.get("ref"), "pull_request.base.ref", required=False),
+        "default_branch": _str(repo.get("default_branch"), "repository.default_branch", required=False),
     }
 
 
@@ -158,7 +169,7 @@ def handle_pull_request(store: Store, payload: dict, delivery: str) -> dict:
     target = None
     if pr["action"] in OPEN_ACTIONS:
         target = None if pr["draft"] else "in_review"
-    elif pr["action"] == "closed" and pr["merged"]:
+    elif pr["action"] == "closed" and pr["merged"] and pr["base"] and pr["base"] == pr["default_branch"]:
         target = "done"
     result: dict = {"delivery": delivery, "event": "pull_request", "action": pr["action"],
                     "pull_request": pr["url"], "target_status": target, "changed": [], "skipped": [],
@@ -172,7 +183,9 @@ def handle_pull_request(store: Store, payload: dict, delivery: str) -> dict:
             return {**json.loads(row["result"]), "replayed": True}
         if target is None:
             result["ignored"] = ("draft pull request" if pr["action"] in OPEN_ACTIONS else
-                                 "closed without merging" if pr["action"] == "closed" else
+                                 "closed without merging" if pr["action"] == "closed" and not pr["merged"] else
+                                 "merged into a branch other than the repository's default branch"
+                                 if pr["action"] == "closed" else
                                  f"action '{pr['action']}' changes nothing")
         else:
             _apply(store, conn, pr, target, delivery, result)

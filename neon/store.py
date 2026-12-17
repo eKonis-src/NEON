@@ -67,10 +67,13 @@ RESERVED_TOKEN_NAMES = ("admin", "anonymous", "me", "none", *RESERVED_ACTORS)
 
 
 def is_reserved_actor(value: str | None) -> bool:
-    """True if `value` names a reserved integration actor: `github`, any case, surrounding spaces
-    ignored, also as the start of an annotated actor such as "github (via x)"."""
+    """True if the identity part of `value` is a reserved integration actor: `github` (any case,
+    trimmed), alone or annotated as "github (via x)". Labels like "GitHub Actions" or "github-actions"
+    are other names and stay allowed."""
     v = (value or "").strip().casefold()
-    return any(v == r or v.startswith((r + " ", r + "(")) for r in RESERVED_ACTORS)
+    if v.endswith(")") and "(" in v:
+        v = v.split("(", 1)[0].strip()
+    return v in RESERVED_ACTORS
 TOKEN_PREFIX = "neon_"
 LAST_USED_RESOLUTION = timedelta(minutes=1)
 IDEMPOTENCY_TTL = timedelta(hours=24)  # NEON-62: how long an Idempotency-Key replays its first result

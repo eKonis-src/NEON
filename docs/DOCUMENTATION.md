@@ -202,9 +202,10 @@ webhook](#github-pull-request-webhook), the only thing that records changes as `
 surrounding spaces counts too. Requests can't take that name:
 
 - `neon token create github` (`POST /api/v1/tokens`) → 400 `reserved for an integration`.
-- Any `/api/v1` request whose `X-Neon-Actor` (`--actor`, `NEON_ACTOR`, config `actor`) is `github`,
-  or starts with `github (` / `github ` (`github (via x)`), → 403, with any token and without
-  `NEON_TOKEN`. Use your own name. (`alice (via github)` is still accepted: it is recorded under alice.)
+- Any `/api/v1` request whose `X-Neon-Actor` (`--actor`, `NEON_ACTOR`, config `actor`) has the
+  identity `github`: `github` itself or annotated, `github (via x)` → 403, with any token and without
+  `NEON_TOKEN`. Use your own name. Other names stay accepted, even similar ones: `GitHub Actions`,
+  `github-actions`, `alice (via github)` (recorded under alice).
 - A token named `github` created before 0.4.0 is not deleted and keeps working, but the server logs a
   warning at startup, `neon token list` warns on stderr (JSON: `"reserved": true`), and it can't be
   rotated or re-activated. Token names can't be changed: revoke it and give its owner a new token with
@@ -842,9 +843,17 @@ What it does with each delivery:
   body size cap (`NEON_MAX_BODY_BYTES`) and Content-Length-only framing apply.
 - `ping` → 200. Other events → 200, ignored. `pull_request` with `opened`, `reopened` or
   `ready_for_review` (drafts are skipped until they are marked ready) → `in_review`; `closed` with
-  `merged: true` → `done`; anything else (closed without merging, edited, synchronize...) changes nothing.
-- Ticket keys are read from the PR title, body (uppercase, `APP-12`) and head branch name
-  (any case, `app-12-fix-login`), for the matching projects' key prefixes only.
+  `merged: true` into the repository's **default branch** (`base.ref` = `repository.default_branch`)
+  → `done`. A PR merged into another branch (e.g. a stacked PR merged into its parent) changes nothing:
+  its tickets stay `in_review` until the work reaches the default branch (move them by hand, or let
+  the parent PR, if it names them, mark them done). Anything else (closed without merging, edited,
+  synchronize...) changes nothing.
+- Ticket keys are read from the PR title (uppercase, `APP-12`) and head branch name (any case,
+  `app-12-fix-login`), and from the body **only after a closing keyword**, as GitHub's own
+  `Fixes #12`: `fix`, `fixes`, `fixed`, `close`, `closes`, `closed`, `resolve`, `resolves`,
+  `resolved` (any case, optional colon: `Fixes APP-12`, `closes: app-12`). One keyword per key; a
+  passing mention (`stacked on APP-9`, `see APP-3`) moves nothing. Only the matching projects' key
+  prefixes count.
 - Never touched: closed tickets (`done`, `wontfix`, `duplicate`: nothing is reopened or moved back),
   tickets whose `fixed_in` already names something else (e.g. another PR that only mentions this one),
   tickets of other projects. A PR naming more than 10 tickets changes none (update those by hand).
