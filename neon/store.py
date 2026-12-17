@@ -1395,8 +1395,9 @@ class Store:
         is listed under its own reporter and under every reporter of a report recorded on it or on a
         ticket merged into it as a duplicate (with that ticket's own reporter). Tickets, fixed_in,
         resolution_note and reports are as recorded at ship time (later reports do not count).
-        Reporter text is free text from outsiders, so it is returned as is (whitespace collapsed); names that differ only in case are one
-        reporter. `unattributed` counts shipped tickets with no reporter at all. Reporters sort by name."""
+        Reporter text is free text from outsiders, so it is returned as is (whitespace
+        collapsed); names that differ only in case are one reporter.
+        `unattributed` counts shipped tickets with no reporter at all. Reporters sort by name."""
         rows = conn.execute(
             "SELECT t.id, t.key, t.title, t.type, rt.fixed_in, rt.resolution_note, rt.shipped_at"
             " FROM release_tickets rt JOIN tickets t ON t.id=rt.ticket_id WHERE rt.release_id=?"
