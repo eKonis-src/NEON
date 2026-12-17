@@ -314,6 +314,9 @@ class Handler(BaseHTTPRequestHandler):
                     if path.startswith("/api/") and not self._authorized():
                         self._send(401, {"error": "missing or invalid bearer token"})
                         return
+                    if path.startswith("/api/") and store_mod.is_reserved_actor(self.headers.get("X-Neon-Actor")):
+                        raise Forbidden("X-Neon-Actor names a reserved integration actor"
+                                        f" ({', '.join(store_mod.RESERVED_ACTORS)}); use your own name")
                     if path == "/metrics" and not self._metrics_authorized():
                         self._send(401, {"error": "missing or invalid bearer token"})
                         return
@@ -885,6 +888,9 @@ def main() -> int:
     if not cfg.token:
         log.warning("NEON_TOKEN is not set: API is unauthenticated (localhost only)")
     store = Store(cfg.db_path)
+    for name in store.reserved_tokens():  # NEON-37: tokens created before their name was reserved
+        log.warning("per-actor token %r has a reserved name: it writes under an integration's actor name;"
+                    " revoke it (neon token revoke %s) and create one with another name", name, name)
     httpd = make_server(cfg, store)
     stop = threading.Event()
 
