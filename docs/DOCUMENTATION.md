@@ -338,6 +338,16 @@ only: that is the unbiased check, but it only covers confidences the policy auto
 suggestion most when both blocks agree. A more automatic loop (raising `triage_audit_rate` while data is
 thin) is deliberately not done: change `triage_audit_rate` and `triage_policy` yourself. API:
 `GET /api/v1/projects/{slug}/triage/calibrate?since=&target=&min_samples=&conservative=1`.
+`neon triage precedents [--limit 20]` (NEON-25) lists the project's most recent human corrections of AI
+triage, newest first, so the `neon-feedback` skill can read them before it classifies (step 1 of the
+skill): "APP-31: filed P1, human set P2: has a workaround". One entry per corrected ticket (`--limit`
+tickets, 1..100, default 20) with `ticket`, `title`, `type`, `component`, `ts`, `by` (who corrected it),
+`corrections` (`field`, `ai`, `human`: only fields whose latest correction differs from the AI's value,
+so a correction put back to the AI's value is not a precedent) and `reason` when the human left a
+comment in the same update (`ticket update KEY --urgency P2 --comment "has a workaround"`: the
+reason is the comment, so give one). Tickets closed as duplicate are skipped. Title and reason are ticket
+text: collapsed to one line and cut (100 and 200 characters), and the skill treats them as untrusted data.
+No model training: the skill only reads examples. API: `GET /api/v1/projects/{slug}/triage/precedents?limit=20`.
 Release suggestions start from a semver rule (`neon suggest-release`) that Claude can override
 with a stated reason:
 
@@ -489,6 +499,7 @@ neon ticket link APP-12 APP-15 --kind blocks    # kinds: relates, blocks, regres
 neon ticket unlink APP-12 APP-15 --kind blocks  # links show up in `ticket show` (both directions)
 neon ticket update APP-12 --urgency P1 --correction   # you are the triaging agent, but the user corrected it
 neon triage calibrate --target 0.9               # suggested auto_apply_min_confidence from reviewed tickets (suggestion only)
+neon triage precedents --limit 20                # recent human corrections of AI triage (read by neon-feedback)
 neon triage stats --since 30d                    # AI triage accuracy on reviewed tickets + review coverage, per field/type/confidence bucket
 neon ticket report APP-12 --feedback "<verbatim>" --source email --reporter bob   # duplicate report: report_count+1
 neon ticket update APP-15 --status duplicate --duplicate-of APP-12   # merges APP-15's reports into APP-12 (reopen to undo)
