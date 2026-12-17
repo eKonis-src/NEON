@@ -301,3 +301,19 @@ details.block[open] > summary.block-title { margin-bottom: var(--s3); }
   .quick-row { grid-template-columns: 2.2em minmax(0, 1fr); }
   .quick-meta { grid-column: 2; }
 }
+
+/* ---------------------------------------------------------------- ticket-edit.js (NEON-101) */
+.edit-form, .comment-form { display: grid; gap: var(--s3); font-size: var(--fs-sm); }
+.edit-form label { display: grid; gap: var(--s1); color: var(--ash); }
+.edit-form select, .edit-form input[type="text"], .comment-form textarea { width: 100%; }
+.comment-form { margin-top: var(--s5); }
+textarea {
+  font: inherit; color: inherit; padding: var(--s2) var(--s3); background: var(--glass);
+  border: 1px solid var(--wire-2); border-radius: var(--r-ctl); resize: vertical;
+}
+.edit-actions { display: flex; gap: var(--s3); }
+.edit-msg { min-height: 1.4em; margin: 0; color: var(--ash); }
+.edit-msg.error { color: #ff8a6b; }
+.review-box { border: 1px solid color-mix(in srgb, var(--neon) 45%, var(--wire)); border-radius: var(--r-panel); padding: var(--s4) var(--s5) !important; margin-bottom: var(--s5); }
+.review-box > * + * { margin-top: var(--s2); }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
