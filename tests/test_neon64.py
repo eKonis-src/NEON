@@ -36,6 +36,8 @@ BODIES = {
     "ticket_claim": {"assignee": "a", "comment": "c"},
     "ticket_unclaim": {"comment": "c", "force": True},
     "ticket_comment": {"body": "hello"},
+    "ticket_watch": {"watcher": "w"},
+    "ticket_unwatch": {"watcher": "w", "force": True},
     "ticket_link": {"to": "APP-2", "kind": "relates"},
     "ticket_unlink": {"to": "APP-2", "kind": "relates"},
     "ticket_report": {"feedback": "f", "source": "s", "reporter": "r"},

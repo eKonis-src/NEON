@@ -436,6 +436,14 @@ def build_parser() -> argparse.ArgumentParser:
     uc.add_argument("--comment", help="why (e.g. what is left to do)")
     uc.add_argument("--force", action="store_true", help="release a claim held by someone else")
     uc.add_argument("--expect-version", "--if-unchanged", dest="expect_version", type=int, metavar="VERSION")
+    wt = t.add_parser("watch", help="be told about a ticket's assignment, comments and status changes (watch"
+                                    " webhooks, `neon updates --mine`); assignee and creator watch automatically")
+    wt.add_argument("key")
+    wt.add_argument("--watcher", help="who watches (default: you: your token's name, else --actor)")
+    uw = t.add_parser("unwatch", help="stop watching a ticket (someone else: --watcher NAME --force)")
+    uw.add_argument("key")
+    uw.add_argument("--watcher", help="who stops watching (default: you)")
+    uw.add_argument("--force", action="store_true", help="remove someone else from the watchers")
     _fmt(t.add_parser("history")).add_argument("key")
     cm = t.add_parser("comment")
     cm.add_argument("key")
@@ -517,6 +525,9 @@ def build_parser() -> argparse.ArgumentParser:
     up.add_argument("--limit", type=int)
     up.add_argument("--all-projects", action="store_true",
                     help="every project (the default when no project is configured); events carry 'project'")
+    up.add_argument("--mine", action="store_true",
+                    help="only events on tickets you watch (assigned, created, or `ticket watch`), across all"
+                    " projects unless -p is given")
 
     tr = sub.add_parser("triage", help="AI triage accuracy").add_subparsers(dest="action", required=True)
     trs = tr.add_parser("stats", help="how often the AI's type/urgency/component/release stood among tickets a"
@@ -715,6 +726,11 @@ def run(argv=None) -> object:
             if args.force:
                 body["force"] = True
             return c.request("POST", f"/api/v1/tickets/{_q(args.key)}/unclaim", body)
+        if action in ("watch", "unwatch"):
+            body = _payload(args, {"watcher": "watcher"})
+            if getattr(args, "force", False):
+                body["force"] = True
+            return c.request("POST", f"/api/v1/tickets/{_q(args.key)}/{action}", body)
         if action == "history":
             return c.request("GET", f"/api/v1/tickets/{_q(args.key)}/events")
         if action == "comment":
@@ -773,8 +789,10 @@ def run(argv=None) -> object:
     if cmd == "updates":
         cursor = None if args.after_event is None else str(args.after_event)  # "0" must survive the query filter
         since = args.since or (None if cursor is not None else "24h")
-        path = "/api/v1/events" if args.all_projects or not project else f"/api/v1/projects/{need_project()}/events"
-        return c.request("GET", path, query={"since": parse_since(since), "after_id": cursor, "limit": args.limit})
+        explicit = args.project if args.mine else project  # --mine spans projects unless -p is given
+        path = "/api/v1/events" if args.all_projects or not explicit else f"/api/v1/projects/{need_project()}/events"
+        return c.request("GET", path, query={"since": parse_since(since), "after_id": cursor, "limit": args.limit,
+                                             "watcher": "me" if args.mine else None})
     if cmd == "triage" and action == "calibrate":
         return c.request("GET", f"/api/v1/projects/{need_project()}/triage/calibrate",
                          query={"since": parse_since(args.since), "target": args.target,

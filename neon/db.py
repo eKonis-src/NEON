@@ -337,6 +337,40 @@ MIGRATIONS: dict[int, str | list[str]] = {
       JOIN tickets t ON t.project_id = r.project_id AND t.target_release = r.version AND t.status = 'done'
      WHERE r.status = 'released';
     """,
+    # NEON-96: per-ticket watchers. `watcher` is an identity in the same namespace as assignees and
+    # `assignee=me` (a per-actor token's name, else X-Neon-Actor). `reason` says how they came to watch:
+    # manual (`ticket watch`), assignee or reporter (auto-watch). Additive; backfilled from current
+    # assignees and from each ticket's creator (the caller part of its ticket_created actor: the token
+    # name when it is a per-actor token, else the X-Neon-Actor after "via"), skipping anonymous.
+    14: """
+    CREATE TABLE ticket_watchers (
+        ticket_id   INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+        watcher     TEXT NOT NULL,
+        reason      TEXT NOT NULL CHECK (reason IN ('manual','assignee','reporter')),
+        created_at  TEXT NOT NULL,
+        PRIMARY KEY (ticket_id, watcher)
+    );
+    CREATE INDEX ix_ticket_watchers_watcher ON ticket_watchers(watcher, ticket_id);
+
+    INSERT OR IGNORE INTO ticket_watchers(ticket_id, watcher, reason, created_at)
+    SELECT id, assignee, 'assignee', updated_at FROM tickets
+     WHERE assignee IS NOT NULL AND TRIM(assignee) <> '';
+
+    INSERT OR IGNORE INTO ticket_watchers(ticket_id, watcher, reason, created_at)
+    SELECT ticket_id, who, 'reporter', ts FROM (
+        SELECT e.ticket_id, e.ts,
+               CASE WHEN instr(e.actor, ' (via ') > 0 AND substr(e.actor, -1) = ')' THEN
+                        CASE WHEN substr(e.actor, 1, instr(e.actor, ' (via ') - 1)
+                                  IN (SELECT name FROM api_tokens)
+                             THEN substr(e.actor, 1, instr(e.actor, ' (via ') - 1)
+                             ELSE substr(e.actor, instr(e.actor, ' (via ') + 6,
+                                         length(e.actor) - instr(e.actor, ' (via ') - 6) END
+                    ELSE e.actor END AS who
+          FROM events e
+         WHERE e.kind = 'ticket_created' AND e.ticket_id IS NOT NULL AND e.actor IS NOT NULL)
+     WHERE who IS NOT NULL AND TRIM(who) <> '' AND who NOT IN ('anonymous', '-')
+     ORDER BY ticket_id;
+    """,
 }
 
 SCHEMA_VERSION = max(MIGRATIONS)

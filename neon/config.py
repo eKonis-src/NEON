@@ -63,7 +63,7 @@ def parse_public_url(raw: str | None, allow_insecure_http: bool = False, name: s
     return f"{parsed.scheme}://{parsed.netloc.lower()}"
 
 
-def parse_webhook_urls(raw: str | None) -> tuple[str, ...]:
+def parse_webhook_urls(raw: str | None, name: str = "NEON_WEBHOOK_URLS") -> tuple[str, ...]:
     """Comma-separated list of http(s) URLs; empty means webhooks are disabled."""
     urls = []
     for part in (raw or "").split(","):
@@ -72,7 +72,7 @@ def parse_webhook_urls(raw: str | None) -> tuple[str, ...]:
             continue
         parsed = urlparse(url)
         if parsed.scheme not in ("http", "https") or not parsed.netloc:
-            raise ValueError(f"NEON_WEBHOOK_URLS: not an http(s) URL: {url!r}")
+            raise ValueError(f"{name}: not an http(s) URL: {url!r}")
         urls.append(url)
     return tuple(urls)
 
@@ -147,6 +147,7 @@ class Config:
     max_body_bytes: int
     metrics_token: str | None = None  # if set, GET /metrics needs it (or NEON_TOKEN)
     webhook_urls: tuple[str, ...] = ()
+    webhook_watch_urls: tuple[str, ...] = ()  # NEON-96: receivers of watch events (assigned/commented/status)
     webhook_min_urgency: str = "P1"
     webhook_timeout: float = 5.0
     web_dir: str | None = DEFAULT_WEB_DIR  # web UI served at / (None: disabled)
@@ -191,6 +192,8 @@ class Config:
             max_body_bytes=int(env.get("NEON_MAX_BODY_BYTES", str(1024 * 1024))),
             metrics_token=env.get("NEON_METRICS_TOKEN") or None,
             webhook_urls=parse_webhook_urls(env.get("NEON_WEBHOOK_URLS")) if webhooks else (),
+            webhook_watch_urls=(parse_webhook_urls(env.get("NEON_WEBHOOK_WATCH_URLS"), "NEON_WEBHOOK_WATCH_URLS")
+                                if webhooks else ()),
             webhook_min_urgency=parse_webhook_min_urgency(env.get("NEON_WEBHOOK_MIN_URGENCY")) if webhooks else "P1",
             webhook_timeout=parse_webhook_timeout(env.get("NEON_WEBHOOK_TIMEOUT")) if webhooks else 5.0,
             web_dir=parse_web_dir(env.get("NEON_WEB_DIR")),

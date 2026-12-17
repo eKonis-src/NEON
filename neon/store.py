@@ -117,6 +117,9 @@ def _sig(x: float) -> float:
 
 
 NOTIFY_TICKET_FIELDS = ("title", "type", "urgency", "status", "target_release")
+# NEON-96: watch events (ticket_assigned, ticket_commented, ticket_status_changed) also carry the assignee.
+WATCH_TICKET_FIELDS = NOTIFY_TICKET_FIELDS + ("assignee",)
+NOT_A_WATCHER = ("", "anonymous", "-")  # identities that never auto-watch (no auth, no X-Neon-Actor)
 # Change events keep the full previous and new value in old_value/new_value, free-text fields
 # (description, ai_rationale, resolution_note, brief, state, release notes) included (NEON-69).
 LONG_PROJECT_FIELDS = ("brief", "state")  # project_updated also repeats the new text in `body`
@@ -215,13 +218,15 @@ UNCLAIM_FIELDS = ("comment", "expected_version", "force")
 INBOX_ADD_FIELDS = ("text", "source", "reporter", "url", "external_id")
 INBOX_RESOLVE_FIELDS = ("status", "ticket", "reason")
 COMMENT_FIELDS = ("body",)
+WATCH_FIELDS = ("watcher",)
+UNWATCH_FIELDS = ("watcher", "force")
 LINK_FIELDS = ("to", "kind")
 REPORT_FIELDS = ("feedback", "source", "reporter")
 TOKEN_CREATE_FIELDS = ("name",)
 # Server-maintained ticket fields: a client that sends back a whole ticket is told why they are refused.
 TICKET_READ_ONLY = ("id", "project_id", "key", "project", "version", "created_at", "updated_at", "closed_at",
                     "report_count", "comments", "links", "reports", "warnings", "ai_triage",
-                    "affected_reporters", "review_reasons", "score", "audit_sample")
+                    "affected_reporters", "review_reasons", "score", "audit_sample", "watchers")
 # Names agents naturally use (CLI flag names, other trackers) -> the API field, for error hints.
 FIELD_ALIASES = {
     "release": "target_release", "target": "target_release", "rationale": "ai_rationale",
@@ -897,6 +902,45 @@ class Store:
             raise NotFound(f"ticket '{key}' not found")
         return row
 
+    # ------------------------------------------------------------------ watchers (NEON-96)
+    def _watch(self, conn, ticket_id: int, who: str | None, reason: str) -> bool:
+        """Add a watcher unless already watching (the first reason stays). True if added."""
+        who = (who or "").strip()[:200]
+        if who in NOT_A_WATCHER:
+            return False
+        cur = conn.execute("INSERT OR IGNORE INTO ticket_watchers(ticket_id, watcher, reason, created_at)"
+                           " VALUES (?,?,?,?)", (ticket_id, who, reason, self._now()))
+        return cur.rowcount > 0
+
+    @staticmethod
+    def _watcher_names(conn, ticket_id: int) -> list[str]:
+        return [r[0] for r in conn.execute(
+            "SELECT watcher FROM ticket_watchers WHERE ticket_id=? ORDER BY created_at, watcher", (ticket_id,))]
+
+    @staticmethod
+    def _is_token_name(conn, name: str | None) -> bool:
+        """True if `name` is an active per-actor token: an identity that can sign in, not free text."""
+        return bool(name) and conn.execute(
+            "SELECT 1 FROM api_tokens WHERE name=? AND revoked_at IS NULL", (name,)).fetchone() is not None
+
+    def _notify_watchers(self, conn, kind: str, ticket: dict, project: str, actor: str | None, **extra) -> None:
+        """Queue a watch event (ticket_assigned / ticket_commented / ticket_status_changed) with the
+        ticket's current watcher list. Webhooks send these only to NEON_WEBHOOK_WATCH_URLS, never as alerts."""
+        if not self._listeners:
+            return
+        self._notify({"kind": kind, "project": project, "actor": actor, "ts": self._now(),
+                      "ticket": {"key": ticket["key"], **{f: ticket[f] for f in WATCH_TICKET_FIELDS}},
+                      "watchers": self._watcher_names(conn, ticket["id"]), **extra})
+
+    def _blocked_by(self, conn, ticket_id: int) -> list[dict]:
+        """Active tickets that `ticket_id` blocks, with their watchers (for ticket_status_changed)."""
+        rows = conn.execute(
+            "SELECT t.id, t.key, t.status FROM ticket_links l JOIN tickets t ON t.id=l.dst_ticket_id"
+            f" WHERE l.src_ticket_id=? AND l.kind='blocks' AND t.status IN ({','.join('?' * len(ACTIVE_STATUSES))})"
+            " ORDER BY t.id", (ticket_id, *ACTIVE_STATUSES)).fetchall()
+        return [{"key": r["key"], "status": r["status"], "watchers": self._watcher_names(conn, r["id"])}
+                for r in rows]
+
     def _duplicate_target(self, conn, project_id: int, key: str | None, target: str) -> sqlite3.Row:
         """Validate `key` duplicate_of `target`: same project, not itself, no cycle. Returns the target row."""
         if key is not None and target == key:
@@ -1375,7 +1419,10 @@ class Store:
         }
 
     # ------------------------------------------------------------------ tickets
-    def create_ticket(self, slug: str, payload: dict, actor: str | None = None) -> dict:
+    def create_ticket(self, slug: str, payload: dict, actor: str | None = None, *, caller: str | None = None) -> dict:
+        """Create a ticket. NEON-96: the creator (`caller`, the caller's own name; defaults to `actor`)
+        auto-watches as reporter, and so does the `reporter` field when it names an active per-actor token
+        (free-text reporters are not identities); the assignee auto-watches."""
         check_fields(payload, TICKET_CREATE_FIELDS, ("title", "type", "urgency"), read_only=TICKET_READ_ONLY)
         title = _text(payload, "title", required=True, max_len=200)
         values = {
@@ -1440,10 +1487,18 @@ class Store:
                 src = {"id": cur.lastrowid, "key": key, "project_id": project["id"]}
                 self._sync_duplicate_link(conn, src, target, actor, ts)
                 self._remerge(conn, src, [src["id"]], actor)
+            tid = cur.lastrowid
+            self._watch(conn, tid, caller or actor, "reporter")
+            if self._is_token_name(conn, values["reporter"]):
+                self._watch(conn, tid, values["reporter"], "reporter")
+            self._watch(conn, tid, values["assignee"], "assignee")
             self._notify({"kind": "ticket_created", "project": slug, "actor": actor, "ts": ts,
                           "ticket": {"key": key, **{f: values[f] for f in NOTIFY_TICKET_FIELDS}}})
             # NEON-61: read back inside the write transaction, so the response shows exactly this
             # request's commit and never a later write by another client.
+            if values["assignee"]:
+                self._notify_watchers(conn, "ticket_assigned", {"id": tid, "key": key, **values}, slug, actor,
+                                      previous_assignee=None)
             ticket = _with_warnings(self.get_ticket(key))
             ticket["review_reasons"] = reasons if ticket["needs_review"] else []
             return ticket
@@ -1500,6 +1555,9 @@ class Store:
         ticket["reports"] = reports
         reporters = [ticket["reporter"], *(r["reporter"] for r in reports)]
         ticket["affected_reporters"] = list(dict.fromkeys(r for r in reporters if r))
+        ticket["watchers"] = [dict(r) for r in conn.execute(
+            "SELECT watcher AS name, reason, created_at AS since FROM ticket_watchers WHERE ticket_id=?"
+            " ORDER BY created_at, watcher", (row["id"],))]
         return ticket
 
     def ticket_brief(self, key: str, *, completion_status: str | None = None, fmt: str = "md") -> dict | str:
@@ -1643,6 +1701,17 @@ class Store:
                     self._notify({"kind": "ticket_urgency_changed", "project": slug, "actor": actor, "ts": ts,
                                   "previous_urgency": row["urgency"],
                                   "ticket": {"key": row["key"], **{f: after[f] for f in NOTIFY_TICKET_FIELDS}}})
+            if changed.get("assignee"):
+                self._watch(conn, row["id"], changed["assignee"], "assignee")
+            if comment or changed.keys() & {"assignee", "status"}:
+                slug = conn.execute("SELECT slug FROM projects WHERE id=?", (row["project_id"],)).fetchone()[0]
+                after = {**dict(row), **changed}
+                if changed.get("assignee"):
+                    self._notify_watchers(conn, "ticket_assigned", after, slug, actor,
+                                          previous_assignee=row["assignee"])
+                if "status" in changed:
+                    self._notify_watchers(conn, "ticket_status_changed", after, slug, actor,
+                                          previous_status=row["status"], blocks=self._blocked_by(conn, row["id"]))
             if updates.get("needs_review") == 0 and row["needs_review"] == 0 and row["ai_triage"]:
                 # NEON-105: confirming a triage that was never queued (auto-applied, or already cleared)
                 # changes no field; record the human check so `triage stats` counts it as a review.
@@ -1652,6 +1721,7 @@ class Store:
                 conn.execute("UPDATE tickets SET updated_at=? WHERE id=?", (ts, row["id"]))
                 self._event(conn, row["project_id"], "comment", actor, ticket_id=row["id"], body=comment)
                 self._index_notes(conn, [row["id"]])
+                self._notify_watchers(conn, "ticket_commented", after, slug, actor, comment=comment)
             ticket = _with_warnings(self.get_ticket(key))  # NEON-61: inside the write transaction
             ticket["warnings"] += extra_warnings
             return ticket
@@ -2012,6 +2082,44 @@ class Store:
             raise Invalid("'body' is required")
         return self.update_ticket(key, {"comment": body}, actor)
 
+    def watch_ticket(self, key: str, payload: dict, actor: str | None = None, *, caller: str | None = None) -> dict:
+        """Start watching a ticket (NEON-96): `watcher` (default: `caller`, else `actor`) is told about
+        its assignment, comments and status changes. Idempotent; logs `watcher_added` when it changes."""
+        check_fields(payload, WATCH_FIELDS)
+        who = _text(payload, "watcher", max_len=200) or (caller or actor or "").strip()[:200]
+        if who in NOT_A_WATCHER:
+            raise Invalid("'watcher' is required (no caller identity to default to)")
+        with self.tx() as conn:
+            row = self._ticket_row(conn, key)
+            added = self._watch(conn, row["id"], who, "manual")
+            if added:
+                self._event(conn, row["project_id"], "watcher_added", actor, ticket_id=row["id"],
+                            field="watchers", new=who)
+            return {"key": row["key"], "watcher": who, "watching": True, "changed": added,
+                    "watchers": self._watcher_names(conn, row["id"])}
+
+    def unwatch_ticket(self, key: str, payload: dict, actor: str | None = None, *,
+                       caller: str | None = None) -> dict:
+        """Stop watching (NEON-96). Removing someone other than the caller needs `"force": true`
+        (Conflict otherwise), like unclaim. Idempotent; logs `watcher_removed` when it changes."""
+        check_fields(payload, UNWATCH_FIELDS)
+        me = (caller or actor or "").strip()[:200]
+        who = _text(payload, "watcher", max_len=200) or me
+        if who in NOT_A_WATCHER:
+            raise Invalid("'watcher' is required (no caller identity to default to)")
+        with self.tx() as conn:
+            row = self._ticket_row(conn, key)
+            if who != me and not _flag(payload, "force"):
+                raise Conflict(f"only {who} can stop watching {row['key']} (or resend with \"force\": true,"
+                               " CLI: --force)")
+            removed = conn.execute("DELETE FROM ticket_watchers WHERE ticket_id=? AND watcher=?",
+                                   (row["id"], who)).rowcount > 0
+            if removed:
+                self._event(conn, row["project_id"], "watcher_removed", actor, ticket_id=row["id"],
+                            field="watchers", old=who)
+            return {"key": row["key"], "watcher": who, "watching": False, "changed": removed,
+                    "watchers": self._watcher_names(conn, row["id"])}
+
     def add_report(self, key: str, payload: dict, actor: str | None = None) -> dict:
         """Record another report of the issue a ticket covers (a duplicate piece of feedback).
 
@@ -2264,8 +2372,10 @@ class Store:
                 for r in rows]
 
     def events(self, slug: str | None = None, *, key: str | None = None, since: str | None = None,
-               after_id: int | str | None = None, limit: int | str | None = 200) -> list[dict]:
+               after_id: int | str | None = None, limit: int | str | None = 200,
+               watcher: str | None = None) -> list[dict]:
         """Audit-log events, oldest first. Without `after_id`: the newest `limit` matching events.
+        `watcher` (NEON-96): only events on tickets that identity watches (`neon updates --mine`).
 
         `after_id` is a cursor (NEON-60): only events with a larger id, and the *oldest* `limit` of
         them, so a poller that passes the last id it saw pages forward without gaps or repeats.
@@ -2281,6 +2391,9 @@ class Store:
         if since:
             where.append("e.ts>=?")
             args.append(since)
+        if watcher is not None:
+            where.append("e.ticket_id IN (SELECT ticket_id FROM ticket_watchers WHERE watcher=?)")
+            args.append(watcher.strip())
         if after_id not in (None, ""):
             try:
                 if isinstance(after_id, bool):
