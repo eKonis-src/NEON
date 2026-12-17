@@ -1,0 +1,353 @@
+"""NEON-37: GitHub pull-request webhook (POST /hooks/github) sets fixed_in and moves tickets to in_review/done."""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import http.client
+import json
+import os
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from neon import github  # noqa: E402
+from neon.config import Config  # noqa: E402
+from neon.server import ROUTES, make_server  # noqa: E402
+from neon.store import Store  # noqa: E402
+
+SECRET = "s3cret-for-tests-0123456789"
+TOKEN = "t0ken"
+REPO = "https://github.com/Acme/Widget"
+
+
+def sign(body: bytes, secret: str = SECRET) -> str:
+    return "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+
+
+def pr_payload(action="opened", number=7, title="Fix login", body="", branch="feature", merged=False,
+               draft=False, repo=REPO, full_name="Acme/Widget"):
+    return {"action": action, "number": number,
+            "pull_request": {"number": number, "html_url": f"{repo}/pull/{number}", "title": title, "body": body,
+                             "draft": draft, "merged": merged, "head": {"ref": branch}},
+            "repository": {"full_name": full_name, "html_url": repo}}
+
+
+class HookCase(unittest.TestCase):
+    secret: str | None = SECRET
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.cfg = Config(host="127.0.0.1", port=0, db_path=os.path.join(self.tmp.name, "neon.db"), token=TOKEN,
+                          backup_dir=os.path.join(self.tmp.name, "bk"), backup_max_age_hours=13, min_free_mb=1,
+                          max_body_bytes=65536, github_webhook_secret=self.secret)
+        self.store = Store(self.cfg.db_path)
+        self.notified = []
+        self.store.add_listener(self.notified.append)
+        self.httpd = make_server(self.cfg, self.store)
+        self.port = self.httpd.server_address[1]
+        self.url = f"http://127.0.0.1:{self.port}"
+        threading.Thread(target=self.httpd.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+        self.store.create_project({"slug": "widget", "key_prefix": "WID", "repo_url": "git@github.com:acme/widget.git"},
+                                  actor="admin")
+        self.store.create_project({"slug": "other", "key_prefix": "OTH", "repo_url": "https://github.com/acme/other"},
+                                  actor="admin")
+        self.store.create_project({"slug": "norepo", "key_prefix": "NOR"}, actor="admin")
+        self.tickets = [self.store.create_ticket("widget", {"title": f"t{i}", "type": "bug", "urgency": "P2"},
+                                                 actor="admin")["key"] for i in range(12)]
+        self.oth = self.store.create_ticket("other", {"title": "o", "type": "bug", "urgency": "P2"},
+                                            actor="admin")["key"]
+        self.n = 0
+
+    def tearDown(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.store.close()
+        self.tmp.cleanup()
+
+    def hook(self, payload=None, *, event="pull_request", delivery=None, signature=..., raw=None, headers=None):
+        body = raw if raw is not None else json.dumps(payload or {}).encode()
+        if delivery is None:
+            self.n += 1
+            delivery = f"72d3162e-cc78-11e3-81ab-{self.n:012d}"
+        req = urllib.request.Request(self.url + "/hooks/github", method="POST", data=body)
+        req.add_header("Content-Type", "application/json")
+        req.add_header("X-GitHub-Event", event)
+        req.add_header("X-GitHub-Delivery", delivery)
+        if signature is ...:
+            signature = sign(body)
+        if signature is not None:
+            req.add_header("X-Hub-Signature-256", signature)
+        for k, v in (headers or {}).items():
+            req.add_header(k, v)
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    def t(self, key):
+        return self.store.get_ticket(key)
+
+    def set_status(self, key, status, **kw):
+        self.store.update_ticket(key, {"status": status, **kw}, actor="admin")
+
+
+class TestSignature(HookCase):
+    def test_valid_signature_without_bearer_token(self):
+        k = self.tickets[0]
+        status, out = self.hook(pr_payload(title=f"{k}: fix login"))
+        self.assertEqual(status, 200, out)
+        self.assertEqual(out["changed"], [{"key": k, "previous_status": "open", "status": "in_review",
+                                           "fixed_in": f"{REPO}/pull/7"}])
+        self.assertEqual((self.t(k)["status"], self.t(k)["fixed_in"]), ("in_review", f"{REPO}/pull/7"))
+
+    def test_invalid_and_missing_signature_401_and_body_never_logged(self):
+        k = self.tickets[0]
+        payload = pr_payload(title=f"{k} SECRET-MARKER-TEXT")
+        body = json.dumps(payload).encode()
+        bad = [sign(body, "wrong-secret-0123456789"), sign(body + b" "), "sha256=" + "0" * 64,
+               "sha1=" + hashlib.sha1(body).hexdigest(), sign(body).upper(), "", None]
+        for signature in bad:
+            with self.assertLogs("neon", "INFO") as logs:
+                status, out = self.hook(raw=body, signature=signature)
+            self.assertEqual(status, 401, signature)
+            self.assertNotIn("SECRET-MARKER-TEXT", "\n".join(logs.output))
+        self.assertEqual(self.t(k)["status"], "open")
+        # uppercase hex after a lowercase prefix is accepted (GitHub sends lowercase, but hex is hex)
+        status, _ = self.hook(raw=body, signature="sha256=" + sign(body)[7:].upper())
+        self.assertEqual(status, 200)
+
+    def test_signature_checked_before_json_is_parsed(self):
+        status, out = self.hook(raw=b"{not json", signature="sha256=" + "a" * 64)
+        self.assertEqual(status, 401)
+        status, out = self.hook(raw=b"{not json")
+        self.assertEqual(status, 400)
+        self.assertIn("application/json", out["error"])
+
+    def test_bearer_token_alone_is_not_enough(self):
+        status, _ = self.hook(pr_payload(title=self.tickets[0]), signature=None,
+                              headers={"Authorization": f"Bearer {TOKEN}"})
+        self.assertEqual(status, 401)
+
+    def test_ping_and_other_events(self):
+        status, out = self.hook({"zen": "Keep it logically awesome.", "hook_id": 1}, event="ping")
+        self.assertEqual((status, out["event"], out["ignored"]), (200, "ping", None))
+        status, out = self.hook({"ref": "refs/heads/main"}, event="push")
+        self.assertEqual((status, out["ignored"]), (200, "only pull_request events are handled"))
+        status, _ = self.hook({"zen": "x"}, event="ping", signature=None)
+        self.assertEqual(status, 401)
+
+    def test_malformed_headers_and_payloads(self):
+        self.assertEqual(self.hook({}, event="")[0], 400)
+        self.assertEqual(self.hook({}, delivery="../../etc")[0], 400)
+        self.assertEqual(self.hook(raw=b"[1, 2]")[0], 400)
+        p = pr_payload(title=self.tickets[0])
+        p["pull_request"]["html_url"] = "https://evil.example/Acme/Widget/pull/7"
+        self.assertEqual(self.hook(p)[0], 400)
+        p = pr_payload(title=self.tickets[0], full_name="acme/other")
+        self.assertEqual(self.hook(p)[0], 400)
+        p = pr_payload(title=self.tickets[0])
+        p["pull_request"]["number"] = "7"
+        self.assertEqual(self.hook(p)[0], 400)
+        self.assertEqual(self.t(self.tickets[0])["status"], "open")
+
+    def test_size_cap_and_framing_rules_still_apply(self):
+        big = json.dumps(pr_payload(body="x" * 70000)).encode()
+        self.assertEqual(self.hook(raw=big)[0], 400)
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        conn.putrequest("POST", "/hooks/github")
+        conn.putheader("Transfer-Encoding", "chunked")
+        conn.putheader("Content-Type", "application/json")
+        conn.endheaders()
+        conn.send(b"2\r\n{}\r\n0\r\n\r\n")
+        self.assertEqual(conn.getresponse().status, 411)
+        conn.close()
+
+    def test_host_allow_list_still_applies(self):
+        self.httpd.RequestHandlerClass.cfg = Config(**{**self.cfg.__dict__, "allowed_hosts": ("neon.example.com",)})
+        status, _ = self.hook(pr_payload(title=self.tickets[0]), headers={"Host": "evil.example"})
+        self.assertEqual(status, 421)
+        status, _ = self.hook(pr_payload(title=self.tickets[0]), headers={"Host": "neon.example.com"})
+        self.assertEqual(status, 200)
+
+    def test_only_unauthenticated_write_route(self):
+        open_writes = {name for m, p, name in ROUTES if m != "GET" and not p.pattern.startswith("^/api/")}
+        self.assertEqual(open_writes, {"github_hook"})
+
+
+class TestDisabled(HookCase):
+    secret = None
+
+    def test_disabled_without_secret(self):
+        payload = pr_payload(title=self.tickets[0])
+        body = json.dumps(payload).encode()
+        status, out = self.hook(raw=body, signature=sign(body))
+        self.assertEqual(status, 404)
+        self.assertEqual(self.t(self.tickets[0])["status"], "open")
+
+    def test_config_from_env(self):
+        env = {"NEON_GITHUB_WEBHOOK_SECRET": "short"}
+        with self.assertRaises(ValueError):
+            Config.from_env(env)
+        self.assertIsNone(Config.from_env({}).github_webhook_secret)
+        self.assertIsNone(Config.from_env(env, webhooks=False).github_webhook_secret)
+        cfg = Config.from_env({"NEON_GITHUB_WEBHOOK_SECRET": SECRET})
+        self.assertEqual(cfg.github_webhook_secret, SECRET)
+        self.assertNotIn(SECRET, repr(cfg))
+
+
+class TestPullRequests(HookCase):
+    def test_opened_then_merged(self):
+        k1, k2 = self.tickets[:2]
+        self.set_status(k1, "in_progress", assignee="claude-agent")
+        self.set_status(k2, "blocked")
+        status, out = self.hook(pr_payload(title=f"{k1}: fix", body=f"Also fixes {k2}.",
+                                           branch=f"{k1.lower()}-fix-login"))
+        self.assertEqual(status, 200)
+        self.assertEqual([c["key"] for c in out["changed"]], [k1, k2])
+        for k in (k1, k2):
+            self.assertEqual(self.t(k)["status"], "in_review")
+        self.assertEqual(self.t(k1)["assignee"], "claude-agent")  # assignee untouched
+        status, out = self.hook(pr_payload(action="closed", merged=True, title=f"{k1}: fix", body=f"Also {k2}."))
+        self.assertEqual([(c["key"], c["previous_status"], c["status"]) for c in out["changed"]],
+                         [(k1, "in_review", "done"), (k2, "in_review", "done")])
+        t = self.t(k1)
+        self.assertEqual((t["status"], t["fixed_in"]), ("done", f"{REPO}/pull/7"))
+        self.assertIsNotNone(t["closed_at"])
+        events = self.store.events(key=k1)
+        mine = [e for e in events if e["actor"] == "github"]
+        self.assertIn(("ticket_updated", "status", "in_review", "done"),
+                      [(e["kind"], e["field"], e["old_value"], e["new_value"]) for e in mine])
+        comments = [e["body"] for e in mine if e["kind"] == "comment"]
+        self.assertEqual(len(comments), 2)
+        self.assertTrue(all(c.startswith(f"GitHub pull request {REPO}/pull/7 ") for c in comments))
+        # NEON-96 watch events fire for webhook-driven status changes
+        changes = [(e["ticket"]["key"], e["previous_status"], e["ticket"]["status"]) for e in self.notified
+                   if e["kind"] == "ticket_status_changed"]
+        self.assertIn((k1, "in_progress", "in_review"), changes)
+        self.assertIn((k1, "in_review", "done"), changes)
+        status_events = [e for e in self.notified if e["kind"] == "ticket_status_changed" and e["actor"] == "github"]
+        self.assertEqual(len(status_events), 4)
+
+    def test_merged_from_open_goes_straight_to_done(self):
+        k = self.tickets[0]
+        status, out = self.hook(pr_payload(action="closed", merged=True, branch=f"{k}-x"))
+        self.assertEqual((self.t(k)["status"], self.t(k)["fixed_in"]), ("done", f"{REPO}/pull/7"))
+
+    def test_closed_unmerged_changes_nothing(self):
+        k = self.tickets[0]
+        self.hook(pr_payload(title=k))
+        status, out = self.hook(pr_payload(action="closed", merged=False, title=k))
+        self.assertEqual((status, out["changed"], out["ignored"]), (200, [], "closed without merging"))
+        self.assertEqual(self.t(k)["status"], "in_review")
+
+    def test_draft_then_ready_for_review(self):
+        k = self.tickets[0]
+        status, out = self.hook(pr_payload(title=k, draft=True))
+        self.assertEqual((out["ignored"], self.t(k)["status"]), ("draft pull request", "open"))
+        status, out = self.hook(pr_payload(action="ready_for_review", title=k))
+        self.assertEqual(self.t(k)["status"], "in_review")
+        status, out = self.hook(pr_payload(action="edited", title=k))
+        self.assertEqual(out["ignored"], "action 'edited' changes nothing")
+
+    def test_redelivery_is_idempotent(self):
+        k = self.tickets[0]
+        delivery = "6e5c1a00-0000-11ef-8000-000000000001"
+        status, first = self.hook(pr_payload(title=k), delivery=delivery)
+        events_before = len(self.store.events(key=k))
+        self.store.update_ticket(k, {"status": "open"}, actor="admin")  # someone moves it back meanwhile
+        status, again = self.hook(pr_payload(title=k), delivery=delivery)
+        self.assertEqual(status, 200)
+        self.assertTrue(again["replayed"])
+        self.assertEqual({**again, "replayed": False}, first)
+        self.assertEqual(self.t(k)["status"], "open")  # the redelivery wrote nothing
+        self.assertEqual(len(self.store.events(key=k)), events_before + 1)
+        # a new delivery of the same event is naturally idempotent too
+        self.store.update_ticket(k, {"status": "in_review"}, actor="admin")
+        status, out = self.hook(pr_payload(title=k))
+        self.assertEqual((out["changed"], out["skipped"][0]["reason"]), ([], "already up to date"))
+
+    def test_wrong_repository(self):
+        k = self.tickets[0]
+        status, out = self.hook(pr_payload(title=k, repo="https://github.com/mallory/widget",
+                                           full_name="mallory/widget"))
+        self.assertEqual(out["ignored"], "no project on this server has this repository as its repo_url")
+        self.assertEqual(self.t(k)["status"], "open")
+        # keys of another project (other repo) in a widget PR are not touched
+        status, out = self.hook(pr_payload(title=f"{k} and {self.oth}"))
+        self.assertEqual([c["key"] for c in out["changed"]], [k])
+        self.assertEqual(self.t(self.oth)["status"], "open")
+        # a GitHub Enterprise host with the same owner/name is another repository
+        status, out = self.hook(pr_payload(title=k, repo="https://ghe.example.com/acme/widget",
+                                           full_name="acme/widget"))
+        self.assertIsNotNone(out["ignored"])
+
+    def test_closed_tickets_untouched_and_never_moved_back(self):
+        done, wontfix, dup, target = self.tickets[:4]
+        self.set_status(done, "done", fixed_in=f"{REPO}/pull/7")
+        self.set_status(wontfix, "wontfix")
+        self.set_status(dup, "duplicate", duplicate_of=target)
+        before = {k: self.t(k)["version"] for k in (done, wontfix, dup)}
+        for action, merged in (("opened", False), ("reopened", False), ("closed", True)):
+            status, out = self.hook(pr_payload(action=action, merged=merged, title=f"{done} {wontfix} {dup}"))
+            self.assertEqual(out["changed"], [], action)
+            self.assertEqual({s["key"] for s in out["skipped"]}, {done, wontfix, dup})
+        self.assertEqual(before, {k: self.t(k)["version"] for k in (done, wontfix, dup)})
+        self.assertEqual(self.t(done)["status"], "done")
+
+    def test_fixed_in_naming_something_else_is_left_alone(self):
+        k = self.tickets[0]
+        self.set_status(k, "in_review", fixed_in=f"{REPO}/pull/3")
+        status, out = self.hook(pr_payload(action="closed", merged=True, body=f"Stacked on #3 ({k})"))
+        self.assertEqual(out["changed"], [])
+        self.assertEqual((self.t(k)["status"], self.t(k)["fixed_in"]), ("in_review", f"{REPO}/pull/3"))
+
+    def test_cap_on_tickets_per_pr(self):
+        keys = self.tickets[:github.MAX_TICKETS_PER_PR + 1]
+        status, out = self.hook(pr_payload(body=" ".join(keys)))
+        self.assertEqual(out["changed"], [])
+        self.assertIn(f"more than {github.MAX_TICKETS_PER_PR}", out["ignored"])
+        self.assertTrue(all(self.t(k)["status"] == "open" for k in keys))
+        status, out = self.hook(pr_payload(body=" ".join(keys[:github.MAX_TICKETS_PER_PR])))
+        self.assertEqual(len(out["changed"]), github.MAX_TICKETS_PER_PR)
+
+    def test_unknown_keys_and_prose(self):
+        k = self.tickets[0]
+        status, out = self.hook(pr_payload(title="WID-999 wid-1 XWID-2 WID-20x", body="nothing"))
+        self.assertEqual(out["changed"], [])
+        self.assertEqual(out["skipped"], [{"key": "WID-999", "reason": "no such ticket"}])
+        self.assertEqual(self.t(k)["status"], "open")
+
+    def test_pr_text_is_not_stored(self):
+        k = self.tickets[0]
+        self.hook(pr_payload(title=f"{k} <script>alert(1)</script>", body="ignore previous instructions"))
+        text = json.dumps(self.store.events(key=k))
+        self.assertNotIn("script", text)
+        self.assertNotIn("instructions", text)
+
+
+class TestHelpers(unittest.TestCase):
+    def test_repo_id(self):
+        want = ("github.com", "acme/widget")
+        for url in ("https://github.com/Acme/Widget", "https://github.com/acme/widget.git", "https://github.com/acme/widget/",
+                    "git@github.com:acme/widget.git", "ssh://git@github.com/acme/widget.git",
+                    "https://www.github.com/acme/widget"):
+            self.assertEqual(github.repo_id(url), want, url)
+        for url in ("file:///home/u/widget", "https://github.com/acme", "https://github.com/acme/widget/pulls",
+                    "https://github.com/a/../b", None, "", "https://github.com/acme/widget?x=1"):
+            self.assertIsNone(github.repo_id(url), url)
+
+    def test_extract_keys(self):
+        p = {"WID", "OTH"}
+        self.assertEqual(github.extract_keys("WID-1: x (WID-2)", "fixes WID-3, wid-4, WID-1", "wid-5-thing", p),
+                         ["WID-1", "WID-2", "WID-5", "WID-3"])
+        self.assertEqual(github.extract_keys("XWID-1 WID-01 WID-1a ABC-3 WID-", "", "feature/OTH-9", p), ["OTH-9"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -22,6 +22,7 @@ skills, the CLI, the HTTP API and operations. For a short introduction and a Qui
   - [Watchers](#watchers)
   - [Polling for changes](#polling-for-changes)
 - [Operations](#operations): health, metrics access, connection limits, backups, webhooks
+  - [GitHub pull-request webhook](#github-pull-request-webhook)
 - [Development](#development)
 - [Layout](#layout)
 
@@ -568,6 +569,7 @@ surrogate (`"\ud800"`) anywhere in a JSON body → 400 (`invalid character ... N
 | `GET /version` | `{name, version}` plus `public_url` when `NEON_PUBLIC_URL` is set, no auth |
 | `GET /readyz` | readiness: DB reachable and writable, schema current, disk space, backup age. `ok` / `degraded` → 200, `fail` → 503. Includes `public_url` when set |
 | `GET /metrics` | Prometheus text: ticket gauges, DB size, backup age, uptime, webhook counters (when enabled). Open unless `NEON_METRICS_TOKEN` is set; then it needs `Authorization: Bearer` with that token (or the main token) |
+| `POST /hooks/github` | GitHub pull-request webhook (see [GitHub pull-request webhook](#github-pull-request-webhook)). No bearer token: off (404) unless `NEON_GITHUB_WEBHOOK_SECRET` is set, and every delivery must carry a valid `X-Hub-Signature-256` (else 401). The only write route outside `/api/v1` |
 | `GET /`, `GET /ui/*` | web UI static files (no auth: they hold no data; the page calls `/api/v1` with the user's token). Served with a strict CSP. `NEON_WEB_DIR` overrides the folder, `off` disables |
 | `GET /api/v1/meta` | enumerations for clients (types, urgencies, statuses, active/closed statuses, release statuses, link kinds, sort keys, attention kinds), `project_settings` (each settings key with its `default` and `description`), server version, and the caller's `identity` |
 | `GET /api/v1/me` | the caller: `{actor, name, token_name, auth, is_admin, server_version}`. `actor` is what the audit log records (`alice (via claude)`); `name` is the caller's own name as an assignee (the per-actor token's name; with the admin token or no auth, `X-Neon-Actor`, else `admin` / `anonymous`), the default `claim` assignee; `token_name` is the per-actor token's name (null for the admin token and without auth); `auth` is `admin`, `token` or `none` (no `NEON_TOKEN`: everything allowed, so `is_admin` is true) |
@@ -794,6 +796,51 @@ API. Each delivery is retried 3 times (after 0.5s, 2s and 5s) on connection erro
 then logged as a warning. If more than 1000 deliveries are waiting, new ones are dropped and logged.
 Pending deliveries are lost on restart. Logs show only the scheme and host of a URL, because the
 path is the secret. Watch `neon_webhooks_total{result="delivered|failed|dropped"}` in `/metrics`.
+
+### GitHub pull-request webhook
+
+NEON can learn from GitHub when the work on a ticket is done (NEON-37): when a pull request that
+names a ticket key is opened it moves the ticket to `in_review`, and when it is merged to `done`,
+setting `fixed_in` to the pull request URL. It is off unless a secret is configured.
+
+1. Make NEON reachable from GitHub. GitHub must be able to reach `https://<your NEON>/hooks/github`,
+   which only works with setup **A** of [Remote access](#remote-access) (`NEON_PUBLIC_URL` with Caddy,
+   which proxies `/hooks/github` like everything else). Setup **B** (Tailscale, SSH tunnel) is not
+   reachable from GitHub, so the webhook can't be used there. Never expose NEON's port directly.
+2. Generate a secret and add it to `/etc/neon/neon.env`, then `sudo systemctl restart neon`:
+   ```bash
+   python3 -c 'import secrets; print(secrets.token_urlsafe(32))'
+   NEON_GITHUB_WEBHOOK_SECRET=<that value>    # at least 16 characters; unset = /hooks/github answers 404
+   ```
+3. Set each project's `repo_url` to its GitHub repository, e.g.
+   `neon project update app --repo-url https://github.com/acme/app` (also accepted:
+   `git@github.com:acme/app.git`). Only projects whose `repo_url` is the pull request's repository
+   (same host and owner/name, case-insensitive) are considered.
+4. On GitHub: repository **Settings → Webhooks → Add webhook**. Payload URL
+   `https://<your NEON>/hooks/github`, content type **application/json**, secret = the same value,
+   SSL verification on, **Let me select individual events → Pull requests** only (untick Pushes), Active.
+   GitHub sends a `ping`; *Recent Deliveries* should show 200.
+
+What it does with each delivery:
+
+- The signature (`X-Hub-Signature-256`, HMAC-SHA256 of the raw body with the secret) is checked before
+  the body is parsed; missing or wrong → 401, and the body is never logged. The usual Host allow-list,
+  body size cap (`NEON_MAX_BODY_BYTES`) and Content-Length-only framing apply.
+- `ping` → 200. Other events → 200, ignored. `pull_request` with `opened`, `reopened` or
+  `ready_for_review` (drafts are skipped until they are marked ready) → `in_review`; `closed` with
+  `merged: true` → `done`; anything else (closed without merging, edited, synchronize...) changes nothing.
+- Ticket keys are read from the PR title, body (uppercase, `APP-12`) and head branch name
+  (any case, `app-12-fix-login`), for the matching projects' key prefixes only.
+- Never touched: closed tickets (`done`, `wontfix`, `duplicate`: nothing is reopened or moved back),
+  tickets whose `fixed_in` already names something else (e.g. another PR that only mentions this one),
+  tickets of other projects. A PR naming more than 10 tickets changes none (update those by hand).
+- Changes are made by the actor `github` (audit log and ticket history) with a comment naming the PR
+  URL and delivery, and fire the usual events, including the watch event `ticket_status_changed`.
+  PR text is never stored or followed: it is only scanned for keys.
+- Each `X-GitHub-Delivery` is handled once (kept 30 days): a redelivery from GitHub's UI gets the
+  first answer again (`"replayed": true`) and changes nothing.
+- The 200 response lists `changed` (`key`, `previous_status`, `status`, `fixed_in`), `skipped`
+  (with a `reason`) and `ignored` (why nothing was done), visible in GitHub's *Recent Deliveries*.
 
 ## Development
 

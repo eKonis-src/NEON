@@ -371,6 +371,18 @@ MIGRATIONS: dict[int, str | list[str]] = {
      WHERE who IS NOT NULL AND TRIM(who) <> '' AND who NOT IN ('anonymous', '-')
      ORDER BY ticket_id;
     """,
+    # NEON-37: GitHub webhook deliveries already handled (X-GitHub-Delivery), with the response sent,
+    # so a redelivery changes nothing and gets the same answer. Pruned after 30 days.
+    15: """
+    CREATE TABLE github_deliveries (
+        delivery_id  TEXT PRIMARY KEY,
+        event        TEXT NOT NULL,
+        action       TEXT,
+        result       TEXT NOT NULL,
+        received_at  TEXT NOT NULL
+    );
+    CREATE INDEX ix_github_deliveries_received ON github_deliveries(received_at);
+    """,
 }
 
 SCHEMA_VERSION = max(MIGRATIONS)
