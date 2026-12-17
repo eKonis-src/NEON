@@ -25,12 +25,19 @@ with their own token.
   agents, one branch and pull request per ticket.
 - **Agent-first CLI and API.** Everything speaks JSON. The `neon` CLI is built for tool use, and
   `neon mcp` exposes the same functions to any MCP client.
-- **A web UI for people.** A read-only dashboard, ticket list, ticket details with the triage
-  reasoning, releases with patch notes, and the activity log.
+- **A web UI for people.** A dashboard, ticket list, ticket details with the triage reasoning,
+  releases with patch notes and the activity log. Product and support people can edit tickets,
+  comment, and confirm or correct the AI's triage from the browser, without the CLI.
 - **Unattended intake.** Slack, email or support webhooks can drop feedback into a project's
   inbox, to be triaged later by Claude.
-- **Accountable.** Every change is recorded in an append-only audit log under the name of the
-  token that made it. AI triage is measured: you can see how often people had to correct it.
+- **Accountable, and honest about AI accuracy.** Every change is recorded in an append-only audit
+  log under the name of the token that made it. AI triage accuracy is measured only on tickets a
+  person actually reviewed; a random audit sample of auto-applied triage goes to review, a
+  calibration report suggests how much to trust the model's confidence, and Claude learns from
+  past corrections.
+- **Closes the loop.** Watch tickets and get notified on assignment, comments and status changes;
+  an optional GitHub webhook moves tickets to review and done as their pull requests open and
+  merge; at release time Claude drafts a "you asked, we shipped" message for each reporter.
 - **Zero dependencies and robust.** Python 3.10+ standard library and SQLite only, no pip
   install. Transactional writes, schema migrations, a systemd watchdog, a health probe that
   restarts the service, and integrity-checked backups every 6 hours.
@@ -49,7 +56,7 @@ neon whoami
 
 The installer sets up the service, backups every 6 hours and a health check, installs the
 `neon` CLI and the Claude skills, and gives you a personal token. Run it again at any time to
-upgrade. NEON listens on `127.0.0.1:6366` only; to reach it from other machines, put it behind
+upgrade (take a backup first: `sudo systemctl start neon-backup.service`). NEON listens on `127.0.0.1:6366` only; to reach it from other machines, put it behind
 Caddy or Tailscale as described in [Remote access](docs/DOCUMENTATION.md#remote-access).
 
 ### 2. Register your project
@@ -110,15 +117,19 @@ Everything else is in **[docs/DOCUMENTATION.md](docs/DOCUMENTATION.md)**:
 - [Remote access](docs/DOCUMENTATION.md#remote-access) with Caddy, Tailscale or an SSH tunnel
 - [Add a collaborator](docs/DOCUMENTATION.md#add-a-collaborator)
 - [Using it from Claude](docs/DOCUMENTATION.md#using-it-from-claude): the skills, triage rules,
-  the [feedback inbox](docs/DOCUMENTATION.md#feedback-inbox-unattended-intake) and the
+  [measuring and tuning AI triage](docs/DOCUMENTATION.md#measuring-and-tuning-ai-triage), the
+  [feedback inbox](docs/DOCUMENTATION.md#feedback-inbox-unattended-intake) and the
   [MCP server](docs/DOCUMENTATION.md#mcp-server-neon-mcp)
 - [Web UI](docs/DOCUMENTATION.md#web-ui)
 - [CLI reference](docs/DOCUMENTATION.md#cli)
 - [HTTP API](docs/DOCUMENTATION.md#http-api), including
-  [duplicates](docs/DOCUMENTATION.md#duplicates) and
+  [duplicates](docs/DOCUMENTATION.md#duplicates), [watchers](docs/DOCUMENTATION.md#watchers) and
   [polling for changes](docs/DOCUMENTATION.md#polling-for-changes)
-- [Operations](docs/DOCUMENTATION.md#operations): health checks, metrics, backups and restore, webhooks
-- [Development](docs/DOCUMENTATION.md#development) and the [code layout](docs/DOCUMENTATION.md#layout)
+- [Operations](docs/DOCUMENTATION.md#operations): health checks, metrics, backups and restore,
+  webhooks and the [GitHub pull-request webhook](docs/DOCUMENTATION.md#github-pull-request-webhook)
+- [Development](docs/DOCUMENTATION.md#development), the
+  [triage eval](docs/DOCUMENTATION.md#triage-eval-make-eval-triage) and the
+  [code layout](docs/DOCUMENTATION.md#layout)
 
 Release history is in [CHANGELOG.md](CHANGELOG.md).
 
