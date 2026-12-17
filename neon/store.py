@@ -9,6 +9,7 @@ import hashlib
 import hmac
 import json
 import logging
+import random
 import re
 import secrets
 import sqlite3
@@ -210,7 +211,7 @@ TOKEN_CREATE_FIELDS = ("name",)
 # Server-maintained ticket fields: a client that sends back a whole ticket is told why they are refused.
 TICKET_READ_ONLY = ("id", "project_id", "key", "project", "version", "created_at", "updated_at", "closed_at",
                     "report_count", "comments", "links", "reports", "warnings", "ai_triage",
-                    "affected_reporters", "review_reasons", "score")
+                    "affected_reporters", "review_reasons", "score", "audit_sample")
 # Names agents naturally use (CLI flag names, other trackers) -> the API field, for error hints.
 FIELD_ALIASES = {
     "release": "target_release", "target": "target_release", "rationale": "ai_rationale",
@@ -520,6 +521,16 @@ def _triage_policy(value) -> dict:
     return {f: _triage_rule(f, v) for f, v in value.items()}
 
 
+DEFAULT_AUDIT_RATE = 0.1
+AUDIT_REASON = "audit sample"
+
+
+def _audit_rate(value) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 1:
+        raise Invalid(f"'triage_audit_rate' must be a number from 0 to 1 (got {json.dumps(value)}); 0 disables")
+    return float(value)
+
+
 COMPLETION_STATUSES = ("in_review", "done")
 
 
@@ -538,6 +549,14 @@ SETTINGS: dict[str, tuple[Any, Callable[[Any], Any], str]] = {
         "per triage field (type, urgency, target_release): 'auto' (apply the AI's value), 'suggest' (always"
         " queue for human review) or {auto_apply_min_confidence: N} (review when the ticket's confidence is"
         " below N). Tickets filed by AI triage that the policy does not let through get needs_review=true.",
+    ),
+    "triage_audit_rate": (
+        DEFAULT_AUDIT_RATE,
+        _audit_rate,
+        "share (0..1, 0 disables) of AI-triaged tickets that the triage_policy would auto-apply but are queued"
+        " for human review anyway, drawn at random by the server, so triage accuracy can be measured on an"
+        " unbiased sample (NEON-105). Such tickets get needs_review=true, review_reasons ['audit sample'] and"
+        " audit_sample=true.",
     ),
     "completion_status": (
         "in_review",
@@ -645,13 +664,17 @@ def _row(row: sqlite3.Row | None) -> dict | None:
         d["settings"] = effective_settings(json.loads(d["settings"] or "{}"))
     if "needs_review" in d:
         d["needs_review"] = bool(d["needs_review"])
+    if "ai_triage" in d:  # NEON-105: drawn at random for human review although the policy trusted it
+        d["audit_sample"] = isinstance(d["ai_triage"], dict) and bool(d["ai_triage"].get("audit_sample"))
     d.pop("ticket_seq", None)
     return d
 
 
 class Store:
-    def __init__(self, path: str):
+    def __init__(self, path: str, rng: random.Random | None = None):
         self.path = path
+        # NEON-105: the audit-sample draw. Injectable so tests can seed it; never influenced by a payload.
+        self.rng = rng if rng is not None else random.SystemRandom()
         self._local = threading.local()
         self._listeners: list[Callable[[dict], Any]] = []
         conn = db.connect(path)
@@ -1322,6 +1345,12 @@ class Store:
             self._check_target(conn, project["id"], values["target_release"])
             policy = effective_settings(json.loads(project["settings"] or "{}"))["triage_policy"]
             reasons = review_reasons(policy, values)
+            audit = False
+            rate = effective_settings(json.loads(project["settings"] or "{}"))["triage_audit_rate"]
+            if explicit_review is None and not reasons and rate > 0 and values.get("ai_triage"):
+                if self.rng.random() < rate:  # NEON-105: audit sample, drawn by the server only
+                    audit, reasons = True, [AUDIT_REASON]
+                    values["ai_triage"] = json.dumps({**json.loads(values["ai_triage"]), "audit_sample": True})
             values["needs_review"] = int(bool(reasons) if explicit_review is None else explicit_review)
             seq = project["ticket_seq"] + 1
             conn.execute("UPDATE projects SET ticket_seq=? WHERE id=?", (seq, project["id"]))
@@ -1339,7 +1368,8 @@ class Store:
                         body=f"{values['type']}/{values['urgency']}: {title}")
             if values["needs_review"]:
                 self._event(conn, project["id"], "review_requested", actor, ticket_id=cur.lastrowid,
-                            body="; ".join(reasons) if explicit_review is None else "requested on creation")
+                            body=(f"audit sample: drawn at random (rate {rate:g})" if audit else
+                                  "; ".join(reasons)) if explicit_review is None else "requested on creation")
             if target is not None:
                 self._duplicate_linked(conn, target, key, actor)
                 src = {"id": cur.lastrowid, "key": key, "project_id": project["id"]}
@@ -1548,6 +1578,11 @@ class Store:
                     self._notify({"kind": "ticket_urgency_changed", "project": slug, "actor": actor, "ts": ts,
                                   "previous_urgency": row["urgency"],
                                   "ticket": {"key": row["key"], **{f: after[f] for f in NOTIFY_TICKET_FIELDS}}})
+            if updates.get("needs_review") == 0 and row["needs_review"] == 0 and row["ai_triage"]:
+                # NEON-105: confirming a triage that was never queued (auto-applied, or already cleared)
+                # changes no field; record the human check so `triage stats` counts it as a review.
+                self._event(conn, row["project_id"], "triage_confirmed", actor, ticket_id=row["id"],
+                            body="triage confirmed by a human (needs_review was already false)")
             if comment:
                 conn.execute("UPDATE tickets SET updated_at=? WHERE id=?", (ts, row["id"]))
                 self._event(conn, row["project_id"], "comment", actor, ticket_id=row["id"], body=comment)
@@ -1626,7 +1661,8 @@ class Store:
         reviewed_ids: set[int] = set()
         for r in conn.execute("SELECT e.ticket_id, e.kind, e.field, e.new_value, e.actor FROM events e JOIN tickets t"
                               " ON t.id=e.ticket_id WHERE t.project_id=? AND (e.kind='triage_corrected'"
-                              " OR (e.kind='ticket_updated' AND e.field='needs_review' AND e.new_value='false'))"
+                              " OR e.kind='triage_confirmed' OR (e.kind='ticket_updated' AND e.field='needs_review'"
+                              " AND e.new_value='false'))"
                               " ORDER BY e.id", (project["id"],)):
             tid = r["ticket_id"]
             if tid not in tickets:
@@ -1678,10 +1714,13 @@ class Store:
                   for (f, a, b), n in sorted(pairs.items(), key=lambda kv: (-kv[1], kv[0][0], str(kv[0][1]),
                                                                            str(kv[0][2])))[:10]]
         overall = summarise(rows)
-        return {"project": slug, "since": since, **overall,
+        audit = summarise([r for r in rows if r[0].get("audit_sample")])
+        return {"project": slug, "since": since, **overall, "audit_sample": audit,
                 "note": "accuracy is measured on reviewed tickets only (a human confirmed or corrected the"
                         " triage); unreviewed tickets are not counted as correct. Read it with review_coverage:"
-                        " a high accuracy at low coverage says little.",
+                        " a high accuracy at low coverage says little. audit_sample is the same summary over the"
+                        " randomly drawn audit samples only (NEON-105): the unbiased estimate of how good auto-applied"
+                        " triage is.",
                 "by_type": {t: s for t, s in by_type.items() if s["tickets"]},
                 "by_confidence": {b: s for b, s in by_conf.items() if s["tickets"]},
                 "common_corrections": common}
@@ -2336,7 +2375,7 @@ class Store:
         now = datetime.now(timezone.utc)
         rows = conn.execute(
             "SELECT t.id, t.key, t.title, t.urgency, t.status, t.target_release, t.assignee, t.updated_at,"
-            " t.needs_review, t.confidence, r.status AS release_status, r.released_at"
+            " t.needs_review, t.confidence, t.ai_triage, r.status AS release_status, r.released_at"
             " FROM tickets t LEFT JOIN releases r ON r.project_id=t.project_id AND r.version=t.target_release"
             f" WHERE t.project_id=? AND t.status IN ({','.join('?' * len(ACTIVE_STATUSES))})",
             (pid, *ACTIVE_STATUSES)).fetchall()
@@ -2350,7 +2389,9 @@ class Store:
                 found.append(("urgent_unassigned", f"{t['urgency']} {t['status']} with no assignee"))
             if t["needs_review"]:
                 conf = "" if t["confidence"] is None else f" (confidence {t['confidence']:g})"
-                found.append(("needs_review", f"triage awaiting human review{conf}"))
+                audit = bool(t["ai_triage"]) and bool(json.loads(t["ai_triage"]).get("audit_sample"))
+                found.append(("needs_review", ("audit sample awaiting human review" if audit
+                                               else "triage awaiting human review") + conf))
             if t["status"] in ("blocked", "in_progress"):
                 try:
                     since = datetime.fromisoformat(t["updated_at"].replace("Z", "+00:00"))

@@ -105,6 +105,7 @@ settings (stored values over the defaults).
 | key | default | meaning |
 |-----|---------|---------|
 | `triage_policy` | every field `{"auto_apply_min_confidence": 0.6}` | how much the AI triage may decide on its own, per field (`type`, `urgency`, `target_release`): `"auto"` applies the AI's value, `"suggest"` always queues it for human review, `{"auto_apply_min_confidence": N}` (or just `N`) queues it when the ticket's `confidence` is below N |
+| `triage_audit_rate` | `0.1` | share (0 to 1; `0` disables) of AI-triaged tickets that the `triage_policy` would auto-apply but that are queued for human review anyway, as an *audit sample* (NEON-105). The server draws them at random when the ticket is created (never the model, never the payload); see *Audit samples* below |
 | `completion_status` | `"in_review"` | the status a coding agent sets on its ticket once its pull request is open: `in_review` (a person reviews, merges and closes) or `done`. Used by `neon ticket brief` and the `neon-work` skill; shown in `project list` |
 
 ```bash
@@ -128,6 +129,20 @@ and in `neon ticket list --needs-review`. Clear the flag once a human has checke
 triage: `neon ticket update APP-12 --reviewed [--urgency P1]`. `--needs-review` queues a ticket by
 hand (on create it overrides the policy either way, as does `"needs_review"` in the payload). A new
 team can start with everything on `suggest` and loosen fields as triage proves reliable.
+
+**Audit samples.** Tickets that pass the policy are never reviewed, so there would be no ground truth
+for exactly the tickets the policy trusts most. With `triage_audit_rate` above 0, each AI-triaged
+ticket that would be auto-applied (no policy reason, no explicit `needs_review` in the payload) is
+queued for review anyway with that probability: `needs_review: true`, `review_reasons: ["audit
+sample"]`, `audit_sample: true` (also in `ai_triage`), and a `review_requested` event. They appear in
+`neon ticket list --needs-review` (the `audit_sample` field) and in `neon summary` as a `needs_review`
+attention item labelled "audit sample awaiting human review". The draw is made by the server with a
+random generator the model cannot influence. Audit samples do not skip the P0/P1 webhook: the ticket
+is created as usual and a sampled P0 still pages. The default rate is 0.1; raise it for a new project
+or while few tickets are reviewed, set it to `0` to switch sampling off. Review one like any other
+(`neon ticket update APP-12 --reviewed [--urgency P1]`); `neon triage stats` reports `audit_sample`, the
+same summary restricted to audit samples, as the unbiased accuracy estimate (low-confidence tickets
+queued by the policy are a biased sample).
 
 ### Tokens and who shows up in the audit log
 
@@ -303,8 +318,10 @@ skipped review by policy is exactly that). Each summary reports `reviewed`, `unr
 `review_coverage` (reviewed / tickets) and `accuracy` (reviewed tickets with no corrected field /
 reviewed; `null` when nothing was reviewed). Always read accuracy together with coverage: 100% at 3%
 coverage says almost nothing. `uncorrected_rate` is the old, misleading number (tickets without a
-correction / all tickets), kept for compatibility only. A human confirming an auto-applied ticket
-that was never queued (`needs_review` already false) leaves no event yet, so it stays unreviewed.
+correction / all tickets), kept for compatibility only. A human confirming a ticket whose
+`needs_review` is already false (`--reviewed`) records a `triage_confirmed` event and counts as a
+review (the triaging agent confirming its own ticket does not). `audit_sample` is the same summary
+over the randomly drawn audit samples only (NEON-105).
 Release suggestions start from a semver rule (`neon suggest-release`) that Claude can override
 with a stated reason:
 
@@ -524,7 +541,7 @@ surrogate (`"\ud800"`) anywhere in a JSON body → 400 (`invalid character ... N
 | `GET /api/v1/projects/{slug}/summary?stale_days=7` | dashboard, plus `attention` (≤50 items `{kind, key, title, urgency, status, target_release, detail}`, sorted by urgency then kind) and `attention_counts` per kind (uncapped). Kinds: `urgent_not_started` (P0/P1 still open), `urgent_unassigned` (active P0/P1, no assignee), `stale_blocked` (blocked, no update for more than `stale_days`, 1–365, default 7), `stale_in_progress` (in_progress, no update for more than `stale_days`: likely an abandoned claim; release it with `unclaim`), `released_target` / `cancelled_target` (active, targeting a released / cancelled release), `no_release` (active, no target release; `backlog` counts as scheduled). Closed tickets never appear; `most_reported` = top 5 active tickets with `report_count` > 1 |
 | `GET /api/v1/projects/{slug}/events?since=&after_id=&limit=` | activity feed, oldest first. Without `after_id`: the newest `limit` (default 200, max 2000) events; `since` is inclusive (`ts >= since`). `after_id` is a cursor: only events with `id > after_id`, the *oldest* `limit` of them, so passing the last `id` you received pages forward with no gaps or repeats (also on `GET /api/v1/tickets/{key}/events`) |
 | `GET /api/v1/projects/{slug}/suggest-release?urgency=&type=&include_prereleases=1` | release suggestion: `suggested_release`, `kind` (hotfix/patch/minor/backlog), `reasoning`, `release_exists`/`release_status`, `planned_releases`, `skipped_prereleases` (planned pre-releases not considered unless `include_prereleases=1`) |
-| `GET /api/v1/projects/{slug}/triage/stats?since=` | AI triage accuracy over AI-triaged tickets (those with `ai_triage`) created since `since` (default: all), excluding tickets closed as duplicate: `tickets`, `reviewed` (a human confirmed via `needs_review` cleared, or corrected, the triage), `unreviewed`, `review_coverage` (reviewed / tickets), `fully_correct` (reviewed with no field corrected), `accuracy` (`fully_correct` / `reviewed`; `null` when nothing was reviewed: never-reviewed tickets are not counted as correct), `uncorrected_rate` (legacy: share of all tickets without a correction) and `fields` (`type, urgency, component, target_release` → `{corrected, accuracy}` over reviewed tickets), the same per AI-assigned type (`by_type`) and per confidence bucket (`by_confidence`: `0.0-0.5`, `0.5-0.7`, `0.7-0.9`, `0.9-1.0`, `none`; empty buckets omitted), plus the 10 `common_corrections` `{field, from, to, count}`. A field is corrected when its latest `triage_corrected` event set a value other than the AI's |
+| `GET /api/v1/projects/{slug}/triage/stats?since=` | AI triage accuracy over AI-triaged tickets (those with `ai_triage`) created since `since` (default: all), excluding tickets closed as duplicate: `tickets`, `reviewed` (a human confirmed via `needs_review` cleared, or corrected, the triage), `unreviewed`, `review_coverage` (reviewed / tickets), `fully_correct` (reviewed with no field corrected), `accuracy` (`fully_correct` / `reviewed`; `null` when nothing was reviewed: never-reviewed tickets are not counted as correct), `uncorrected_rate` (legacy: share of all tickets without a correction) and `fields` (`type, urgency, component, target_release` → `{corrected, accuracy}` over reviewed tickets), the same per AI-assigned type (`by_type`) and per confidence bucket (`by_confidence`: `0.0-0.5`, `0.5-0.7`, `0.7-0.9`, `0.9-1.0`, `none`; empty buckets omitted), `audit_sample` (the same summary, over audit samples only: the unbiased estimate), plus the 10 `common_corrections` `{field, from, to, count}`. A field is corrected when its latest `triage_corrected` event set a value other than the AI's |
 | `GET /api/v1/projects/{slug}/patchnotes?version=\|since=&format=md\|json&include_chores=1&draft=1&with_resolution=1` | patch notes; `draft=1` (needs `version`) previews all non-wontfix/duplicate tickets of the version with their status; `with_resolution=1` appends ` — <resolution_note>` to Markdown lines that have one. JSON items include `fixed_in`, `resolution_note`, `current_status` and `reopened`. For a released version (not draft) the notes also list the done tickets recorded when it shipped, as they shipped, even if reopened or retargeted since |
 | `GET, POST /api/v1/projects/{slug}/releases` · `PATCH .../releases/{v}` · `POST .../releases/{v}/ship` | releases (`status: released` only via `.../ship`; POST/PATCH with it → 400; PATCH out of `released` needs `"reopen": true`, else 409; shipping a `cancelled` release needs `"reopen": true` in the ship body, else 409) |
 | `GET, POST /api/v1/projects/{slug}/tickets` | filters: `status, urgency, type, release, component, assignee, tag, needs_review, q, updated_since, sort, limit` (`needs_review=true\|false`: the triage review queue). POST computes `needs_review` from the project's `triage_policy` (an explicit `"needs_review": true\|false` wins) and returns `review_reasons`. `q` is a full-text search (FTS5, porter stemming) over title, description, raw_feedback, component, tags and `notes` (the ticket's comments and the feedback of its `reports`, including those of duplicates merged into it; weighted lowest), every word must match (or equal a ticket key); with `q` results are ordered by relevance (`sort=relevance`, the default then) and carry a `score` (bm25, higher = better); `sort=relevance\|urgency\|updated\|created\|reports` (reports = most reported first), or a comma-separated multi-key order over `release, urgency, status, type, created, updated, reports, key` (natural order: earliest version first with `backlog` then no version last, most urgent, workflow order, A–Z, newest, most reported, lowest key; prefix `-` to reverse), e.g. `sort=release,urgency`. `release` takes several comma-separated values; besides versions: `backlog`, `unset` (no target) and `none`/`unscheduled` (either). `updated_since` is inclusive (`updated_at >= updated_since`), see *Polling for changes* |
