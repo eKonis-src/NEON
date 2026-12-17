@@ -1,0 +1,33 @@
+{
+  "id": "okta-login-loop-dup",
+  "added_for": "NEON-27",
+  "note": "Duplicate of an open P1, with a distractor ticket that shares the word 'login'.",
+  "seed_tickets": [
+    {
+      "ref": "S1",
+      "title": "SSO login with Okta loops back to the login page",
+      "type": "bug",
+      "urgency": "P1",
+      "component": "auth",
+      "description": "Okta SSO users are redirected back to /login after authenticating; no session is created."
+    },
+    {
+      "ref": "S2",
+      "title": "Login page is slow to load on mobile",
+      "type": "performance",
+      "urgency": "P3",
+      "component": "ui",
+      "description": "The login page takes 4-5 s to render on 3G."
+    }
+  ],
+  "raw_feedback": "Our whole team can't sign in with Okta since this morning. Clicking 'Sign in with SSO' just bounces us back to the login page, over and over.",
+  "expected": {
+    "type": "bug",
+    "urgency_in": [
+      "P0",
+      "P1"
+    ],
+    "duplicate": true,
+    "duplicate_of": "S1"
+  }
+}

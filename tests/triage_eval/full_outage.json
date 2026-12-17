@@ -1,0 +1,13 @@
+{
+  "id": "full-outage",
+  "added_for": "NEON-27",
+  "note": "Everyone blocked on every platform: the textbook P0.",
+  "raw_feedback": "Nobody in our 40-person company can open any notes since 9am. Web, desktop and mobile all show 'Service unavailable (503)'. We pay for the Teams plan and we're completely stuck.",
+  "expected": {
+    "type": "bug",
+    "urgency_in": [
+      "P0"
+    ],
+    "duplicate": false
+  }
+}

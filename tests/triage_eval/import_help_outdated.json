@@ -1,0 +1,14 @@
+{
+  "id": "import-help-outdated",
+  "added_for": "NEON-27",
+  "note": "Wrong documentation; the product itself works.",
+  "raw_feedback": "Your help page 'Importing from other apps' still says to use the .enex upload button on the home screen. That button moved to Settings > Import in 1.2. The import itself worked fine once I found it, but it took me 20 minutes.",
+  "expected": {
+    "type": "docs",
+    "urgency_in": [
+      "P2",
+      "P3"
+    ],
+    "duplicate": false
+  }
+}

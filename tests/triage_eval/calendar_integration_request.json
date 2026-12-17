@@ -1,0 +1,14 @@
+{
+  "id": "calendar-integration-request",
+  "added_for": "NEON-27",
+  "note": "A new capability, not a change to existing behaviour.",
+  "raw_feedback": "It would be great if I could attach a note to a Google Calendar event, so the agenda opens straight from the meeting invite. We don't have anything like that today and I copy links by hand.",
+  "expected": {
+    "type": "feature",
+    "urgency_in": [
+      "P2",
+      "P3"
+    ],
+    "duplicate": false
+  }
+}

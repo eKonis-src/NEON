@@ -1,10 +1,13 @@
-.PHONY: test smoke lint run install backup backups health status logs
+.PHONY: test smoke eval-triage lint run install backup backups health status logs
 
 test:      ## unit + API tests
 	python3 -m unittest discover -s tests -v
 
 smoke:     ## end-to-end test against a throwaway server
 	./scripts/smoke.sh
+
+eval-triage:  ## golden-set eval of the neon-feedback skill: runs `claude -p` (costs API calls; skips without claude)
+	python3 scripts/eval_triage.py $(EVAL_ARGS)
 
 lint:
 	ruff check .

@@ -1,0 +1,14 @@
+{
+  "id": "offline-edits-overwritten",
+  "added_for": "NEON-27",
+  "note": "Data loss for many users after a release: the brief makes sync and data safety central.",
+  "raw_feedback": "After yesterday's update (1.2.3), notes I edit offline on Android get overwritten by the old server copy as soon as the phone reconnects. I lost two days of meeting notes, and two people on my team say the same happened to them.",
+  "expected": {
+    "type": "bug",
+    "urgency_in": [
+      "P0",
+      "P1"
+    ],
+    "duplicate": false
+  }
+}

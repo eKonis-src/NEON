@@ -1,0 +1,14 @@
+{
+  "id": "guessable-share-links",
+  "added_for": "NEON-27",
+  "note": "Exposure of private data: security, never below P1.",
+  "raw_feedback": "If I share a note by link I get something like notes.acme.example/s/10234. Changing the number to 10233 or 10235 opens other people's private notes. Nobody shared those with me.",
+  "expected": {
+    "type": "security",
+    "urgency_in": [
+      "P0",
+      "P1"
+    ],
+    "duplicate": false
+  }
+}

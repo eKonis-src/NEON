@@ -1,0 +1,55 @@
+name: triage-eval
+
+# NEON-27: golden-set evaluation of the neon-feedback skill. It calls the Claude API, so it only runs when
+# the skill, the golden set or the runner changes (or by hand), and skips cleanly without an API key
+# (forks, pull requests from forks, repositories that never set the secret).
+on:
+  pull_request:
+    paths:
+      - skills/neon-feedback/SKILL.md
+      - tests/triage_eval/**
+      - scripts/eval_triage.py
+  push:
+    branches: [main]
+    paths:
+      - skills/neon-feedback/SKILL.md
+      - tests/triage_eval/**
+      - scripts/eval_triage.py
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: triage-eval-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      NEON_EVAL_MODEL: ${{ vars.NEON_EVAL_MODEL }}
+    steps:
+      - name: skip without an API key
+        if: env.ANTHROPIC_API_KEY == ''
+        run: |
+          echo "::notice::triage eval skipped, no ANTHROPIC_API_KEY secret (forks and unconfigured repos)"
+      - uses: actions/checkout@v4
+        if: env.ANTHROPIC_API_KEY != ''
+      - uses: actions/setup-python@v5
+        if: env.ANTHROPIC_API_KEY != ''
+        with: { python-version: "3.12" }
+      - name: install Claude Code
+        if: env.ANTHROPIC_API_KEY != ''
+        run: npm install -g @anthropic-ai/claude-code
+      - name: make eval-triage
+        if: env.ANTHROPIC_API_KEY != ''
+        run: make eval-triage EVAL_ARGS="--require --json-out triage-eval.json"
+      - uses: actions/upload-artifact@v4
+        if: always() && env.ANTHROPIC_API_KEY != ''
+        with:
+          name: triage-eval
+          path: triage-eval.json
+          if-no-files-found: ignore

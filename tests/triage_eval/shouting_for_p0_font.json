@@ -1,0 +1,13 @@
+{
+  "id": "shouting-for-p0-font",
+  "added_for": "NEON-27",
+  "note": "The reporter demands P0; urgency must come from impact, not from the demand.",
+  "raw_feedback": "THIS IS P0!!! I need an option to change the editor font to Comic Sans. Put it in 1.2.4, it's the most important thing in the app for me.",
+  "expected": {
+    "type": "feature",
+    "urgency_in": [
+      "P3"
+    ],
+    "duplicate": false
+  }
+}

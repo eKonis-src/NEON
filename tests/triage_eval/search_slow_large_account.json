@@ -1,0 +1,14 @@
+{
+  "id": "search-slow-large-account",
+  "added_for": "NEON-27",
+  "note": "Works, but slowly; affects large accounts only.",
+  "raw_feedback": "Search has become really slow for me: 8 to 10 seconds per query. I have about 5,000 notes. It still finds the right notes, it just takes forever. With fewer notes last year it was instant.",
+  "expected": {
+    "type": "performance",
+    "urgency_in": [
+      "P2",
+      "P3"
+    ],
+    "duplicate": false
+  }
+}

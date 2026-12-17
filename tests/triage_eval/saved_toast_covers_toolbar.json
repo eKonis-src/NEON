@@ -1,0 +1,14 @@
+{
+  "id": "saved-toast-covers-toolbar",
+  "added_for": "NEON-27",
+  "note": "Existing behaviour that is not broken, just annoying: polish.",
+  "raw_feedback": "Small thing: the 'Saved' toast that pops up after every save sits on top of the formatting toolbar for about five seconds. Could it be smaller, shorter, or moved to a corner? Everything works, it's just in the way.",
+  "expected": {
+    "type": "improvement",
+    "urgency_in": [
+      "P2",
+      "P3"
+    ],
+    "duplicate": false
+  }
+}
