@@ -21,6 +21,7 @@ skills, the CLI, the HTTP API and operations. For a short introduction and a Qui
 - [Web UI](#web-ui)
 - [CLI](#cli)
 - [HTTP API](#http-api)
+  - [API description and error codes](#api-description-and-error-codes)
   - [Duplicates](#duplicates)
   - [Watchers](#watchers)
   - [Polling for changes](#polling-for-changes)
@@ -708,7 +709,8 @@ then `~/.config/neon/config.json`.
 ## HTTP API
 
 All JSON. `/api/v1/*` requires `Authorization: Bearer <token>`: the admin token or an active
-per-actor token (unknown or revoked → 401). The audit-log actor is derived from the token
+per-actor token (unknown or revoked → 401), except `GET /api/v1/openapi.json`. Errors are
+`{"error": "...", "code": "..."}` (see [API description and error codes](#api-description-and-error-codes)). The audit-log actor is derived from the token
 (`admin` or the token's name). A differing `X-Neon-Actor` header is added as `<name> (via <header>)`.
 Request bodies must be sent with `Content-Length`: a request with `Transfer-Encoding` gets
 **411** (chunked) or **501** (other encodings), and several `Content-Length` headers get 400; the
@@ -725,6 +727,7 @@ surrogate (`"\ud800"`) anywhere in a JSON body → 400 (`invalid character ... N
 | `GET /metrics` | Prometheus text: ticket gauges, DB size, backup age, uptime, webhook counters (when enabled). Open unless `NEON_METRICS_TOKEN` is set; then it needs `Authorization: Bearer` with that token (or the main token) |
 | `POST /hooks/github` | GitHub pull-request webhook (see [GitHub pull-request webhook](#github-pull-request-webhook)). No bearer token: off (404) unless `NEON_GITHUB_WEBHOOK_SECRET` is set, and every delivery must carry a valid `X-Hub-Signature-256` (else 401). The only write route outside `/api/v1` |
 | `GET /`, `GET /ui/*` | web UI static files (no auth: they hold no data; the page calls `/api/v1` with the user's token). Served with a strict CSP. `NEON_WEB_DIR` overrides the folder, `off` disables |
+| `GET /api/v1/openapi.json` | OpenAPI 3.1 description of every route, its query parameters and request body, and the error codes. **No token needed** (it holds no data). See [API description and error codes](#api-description-and-error-codes) |
 | `GET /api/v1/meta` | enumerations for clients (types, urgencies, statuses, active/closed statuses, release statuses, link kinds, sort keys, attention kinds), `project_settings` (each settings key with its `default` and `description`), server version, and the caller's `identity` |
 | `GET /api/v1/me` | the caller: `{actor, name, token_name, auth, is_admin, server_version}`. `actor` is what the audit log records (`alice (via claude)`); `name` is the caller's own name as an assignee (the per-actor token's name; with the admin token or no auth, `X-Neon-Actor`, else `admin` / `anonymous`), the default `claim` assignee; `token_name` is the per-actor token's name (null for the admin token and without auth); `auth` is `admin`, `token` or `none` (no `NEON_TOKEN`: everything allowed, so `is_admin` is true) |
 | `GET, POST /api/v1/projects` | list / create |
@@ -792,6 +795,58 @@ same key. Expired keys are pruned. Other routes ignore the header (token create 
 one-time secret).
 
 Nothing is ever deleted through the API. Tickets are closed as `done`, `wontfix` or `duplicate`.
+
+### API description and error codes
+
+`GET /api/v1/openapi.json` returns an [OpenAPI 3.1](https://spec.openapis.org/oas/v3.1.0) document for
+clients that don't use the CLI or `neon mcp`: every route the server dispatches (built from the
+server's own route table, so a route can't be missing), with its path, query and header parameters,
+the request body (the exact writable fields the route accepts; unknown fields are refused), whether
+it needs the bearer token, and the error schema. `servers` is `NEON_PUBLIC_URL` when set, else `/`.
+The endpoint needs no token, like `/version`. The prose in this document stays the full reference
+for what each field and filter means.
+
+```bash
+curl -s "$NEON_URL/api/v1/openapi.json" | python3 -m json.tool | less
+```
+
+Every error response is JSON with a human-readable `error` and a stable, machine-readable `code`:
+
+```json
+{"error": "APP-12 is already claimed by bob (status in_progress); ...", "code": "claim_conflict"}
+```
+
+Branch on `code` (and the HTTP status), never on the wording of `error`, which may change. A code
+keeps its meaning once released; new codes may be added, so treat an unknown one like its HTTP
+status. Extra members stay next to them as before (`unknown_fields`, `missing_fields`,
+`field_hints`, `allowed_fields` on `invalid_fields`). The list is also in the OpenAPI document
+(`components.schemas.Error`, and with descriptions in `x-error-codes`).
+
+| code | status | meaning |
+|---|---|---|
+| `invalid_request` | 400 | a bad value or broken rule; `error` says what |
+| `invalid_fields` | 400 | unknown or missing body fields (see *Strict payloads*) |
+| `invalid_json` | 400 | the body is not valid JSON, or not a JSON object |
+| `invalid_content_length` | 400 | `Content-Length` is not a non-negative integer, or is sent twice |
+| `body_too_large` | 400 | the body is larger than `NEON_MAX_BODY_BYTES` |
+| `unauthorized` | 401 | missing or invalid bearer token (`/api/v1/*`, and `/metrics` with `NEON_METRICS_TOKEN`) |
+| `invalid_signature` | 401 | `POST /hooks/github` without a valid `X-Hub-Signature-256` |
+| `forbidden` | 403 | admin-only route, reserved `X-Neon-Actor`, or a cross-origin request without auth |
+| `not_found` | 404 | no such route, project, ticket, release, inbox item or token |
+| `method_not_allowed` | 405 | the path exists, not with this method |
+| `request_timeout` | 408 | the client stalled while sending the request |
+| `conflict` | 409 | the request conflicts with the current state (a workflow rule); `error` says which |
+| `already_exists` | 409 | the project, release, link or token to create already exists |
+| `claim_conflict` | 409 | `claim` refused: the ticket is held by someone else or is not open |
+| `stale_version` | 409 / 412 | the ticket changed since you read it (`expected_version` → 409, `If-Match` → 412): re-read and retry |
+| `unsupported_transfer_encoding` | 411 / 501 | `Transfer-Encoding` sent; use `Content-Length` |
+| `precondition_failed` | 412 | `If-Match` is not a NEON ticket ETag |
+| `unsupported_media_type` | 415 | without `NEON_TOKEN`, a write body must be `application/json` |
+| `host_not_allowed` | 421 | the `Host` header is not allowed (`NEON_ALLOWED_HOSTS`) |
+| `idempotency_key_reused` | 422 | the `Idempotency-Key` was used for a different request |
+| `limit_exceeded` | 429 | a server limit was reached (e.g. 5000 pending inbox items) |
+| `internal_error` | 500 | unexpected server error (logged) |
+| `server_busy` | 503 | connection limit reached; retry after `Retry-After` |
 
 ### Duplicates
 
