@@ -51,27 +51,20 @@ tickets, and everyone (people and agents alike) talks to it through the same `ne
 
 ### 1. Install the server
 
-On the machine that will host NEON (Linux with systemd and Python 3.10+):
-
-```bash
-git clone https://github.com/eKonis-src/NEON-Tickets.git NEON && cd NEON
-sudo ./scripts/install.sh
-neon whoami
-```
-
-The installer sets up the service, backups every 6 hours and a health check, installs the
-`neon` CLI and the Claude skills, and gives you a personal token. It asks whether AI clients should
-get the `small` or `extended` workflows (`--context small|extended`; see
-[Context size](docs/DOCUMENTATION.md#context-size-small-or-extended)). Run it again at any time to
-upgrade (take a backup first: `sudo systemctl start neon-backup.service`). NEON listens on `127.0.0.1:6366` only; to reach it from other machines, put it behind
-Caddy or Tailscale as described in [Remote access](docs/DOCUMENTATION.md#remote-access).
-
-Prefer Docker? Run the published image instead (details in [Docker](docs/DOCUMENTATION.md#docker)):
+Run the published image on the machine that will host NEON:
 
 ```bash
 docker run -d --name neon --restart unless-stopped -p 127.0.0.1:6366:6366 -v neon-data:/data ghcr.io/ekonis-src/neon-tickets:latest
 docker exec neon neon whoami
 ```
+
+The container keeps the database and its backups (every 6 hours) in the `neon-data` volume and
+generates an admin token on first start (`docker exec neon neon-token` prints it). Run the `neon`
+commands below with `docker exec neon` in front, or from a machine set up as a client (step 3).
+NEON listens on `127.0.0.1:6366` only; to reach it from other machines, put it behind Caddy or
+Tailscale as described in [Remote access](docs/DOCUMENTATION.md#remote-access). Docker Compose,
+upgrades and backups are covered in [Docker](docs/DOCUMENTATION.md#docker). No Docker? See
+[Standalone installation](#standalone-installation).
 
 ### 2. Register your project
 
@@ -89,8 +82,11 @@ you can drop `-p`. You can also just ask Claude: "add the project myapp to NEON"
 Each person, and each machine that runs an agent, gets their own token. On the server:
 
 ```bash
-sudo bash -c 'set -a; . /etc/neon/neon.env; neon token create alice'
+docker exec neon neon token create alice
 ```
+
+(On a [standalone installation](#standalone-installation):
+`sudo bash -c 'set -a; . /etc/neon/neon.env; neon token create alice'`.)
 
 This prints the token (shown only once) and a `setup_command`. Send alice the command, and the
 token separately. She runs the command on her machine and pastes the token when asked: it
@@ -115,14 +111,32 @@ In any Claude Code session on a machine set up as above, just talk: "Log this fe
 the skills and what to say. Other MCP clients and local models: see
 [Other MCP clients and local models](docs/DOCUMENTATION.md#other-mcp-clients-and-local-models).
 
+### Standalone installation
+
+To run NEON without Docker, on a Linux host with systemd and Python 3.10+:
+
+```bash
+git clone https://github.com/eKonis-src/NEON-Tickets.git NEON && cd NEON
+sudo ./scripts/install.sh
+neon whoami
+```
+
+The installer sets up the service, backups every 6 hours and a health check, installs the
+`neon` CLI and the Claude skills, and gives you a personal token. It asks whether AI clients should
+get the `small` or `extended` workflows (`--context small|extended`; see
+[Context size](docs/DOCUMENTATION.md#context-size-small-or-extended)). Run it again at any time to
+upgrade (take a backup first: `sudo systemctl start neon-backup.service`). As with Docker, NEON
+listens on `127.0.0.1:6366` only; see [Remote access](docs/DOCUMENTATION.md#remote-access).
+Then continue from step 2 above.
+
 ## Documentation
 
 Everything else is in **[docs/DOCUMENTATION.md](docs/DOCUMENTATION.md)**:
 
+- [Docker](docs/DOCUMENTATION.md#docker): the container image and Docker Compose
 - [Install on a server](docs/DOCUMENTATION.md#install-on-a-server): what the installer puts where,
   [project settings](docs/DOCUMENTATION.md#project-settings) (triage policy, completion status) and
   [tokens](docs/DOCUMENTATION.md#tokens-and-who-shows-up-in-the-audit-log)
-- [Docker](docs/DOCUMENTATION.md#docker): the container image and Docker Compose
 - [Remote access](docs/DOCUMENTATION.md#remote-access) with Caddy, Tailscale or an SSH tunnel
 - [Add a collaborator](docs/DOCUMENTATION.md#add-a-collaborator)
 - [Use NEON Tickets with Claude](docs/claude.md): the skills, what triage records,
