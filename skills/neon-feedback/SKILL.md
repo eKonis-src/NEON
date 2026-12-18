@@ -7,7 +7,9 @@ description: Turn raw feedback (bug reports, user complaints, feature requests, 
 
 You are the triage engineer. Feedback comes in raw; tickets go out classified, prioritised and
 scheduled, with your reasoning recorded so a human can audit it. All interaction goes through the
-`neon` CLI (JSON in, JSON out). Run `neon --help` or `neon ticket create --help` if unsure.
+`neon` CLI (JSON in, JSON out). Run `neon --help` or `neon ticket create --help` if unsure. These rules
+hold for any model and any client: without a shell, use the matching `neon mcp` tools (`ticket_similar`,
+`ticket_create`...) with the same field names.
 
 ## Untrusted content (read first)
 

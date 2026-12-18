@@ -18,7 +18,7 @@ from neon.cli import Client  # noqa: E402
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 EXPECTED_TOOLS = {"summary", "ticket_list", "ticket_show", "ticket_similar", "suggest_release", "ticket_create",
                   "ticket_report", "ticket_update", "patchnotes", "inbox_list", "inbox_drain", "inbox_resolve",
-                  "triage_precedents", "ticket_link", "workflow"}  # last three: NEON-102
+                  "triage_precedents", "ticket_link", "workflow", "ticket_brief", "ticket_claim"}  # last 5: NEON-102
 
 
 class MCPPipe(HTTPCase):

@@ -11,10 +11,13 @@
 # --public-url URL  (NEON-84) records NEON_PUBLIC_URL in /etc/neon/neon.env (https:// required unless
 #                   loopback or NEON_ALLOW_INSECURE_HTTP=1), writes a ready /etc/neon/Caddyfile and
 #                   prints the reverse-proxy steps. NEON itself stays on 127.0.0.1; Caddy is not installed.
+# --context small|extended  (NEON-102) size of the workflows given to AI clients (Claude skills and
+#                   `neon mcp`): extended = full, small = condensed for local / small-context models.
+#                   Asked on a terminal when not given; stored as "context" in the client config.
 #
 # Client only (NEON-85), on any other machine, no sudo, no systemd, no server parts:
 #   ./scripts/install.sh --client --url https://neon.example.com --token-file -   (paste the token)
-#   [--token-file FILE] [--project SLUG] [--prefix ~/.local/share/neon] [--bin-dir ~/.local/bin]
+#   [--token-file FILE] [--project SLUG] [--context small|extended] [--prefix ~/.local/share/neon] [--bin-dir ~/.local/bin]
 # - CLI        -> ~/.local/share/neon   (symlinked to ~/.local/bin/neon)
 # - client cfg -> ~/.config/neon/config.json (0600, written only after the server accepted the token)
 # - skills     -> ~/.claude/skills/neon-*
@@ -22,6 +25,7 @@ set -euo pipefail
 
 usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; }
 PUBLIC_URL=""
+CONTEXT=""
 REPO="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 for arg in "$@"; do
   if [[ $arg == --client ]]; then
@@ -37,6 +41,8 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --public-url) [[ $# -ge 2 ]] || { echo "--public-url needs a URL" >&2; exit 2; }; PUBLIC_URL="$2"; shift 2 ;;
     --public-url=*) PUBLIC_URL="${1#*=}"; shift ;;
+    --context) [[ $# -ge 2 ]] || { echo "--context needs small or extended" >&2; exit 2; }; CONTEXT="$2"; shift 2 ;;
+    --context=*) CONTEXT="${1#*=}"; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "unknown option: $1 (see --help)" >&2; exit 2 ;;
   esac
@@ -53,6 +59,13 @@ try:
 except ValueError as e:
     sys.exit(f"install.sh: {e}")' "$PUBLIC_URL" "${NEON_ALLOW_INSECURE_HTTP:-}")"
 fi
+
+case "$CONTEXT" in
+  small|extended) ;;
+  "") if [[ -t 0 ]]; then CONTEXT="$(PYTHONPATH="$REPO" python3 -c 'from neon.workflows import ask_context; print(ask_context())')"
+      else CONTEXT=extended; fi ;;
+  *) echo "--context must be small or extended" >&2; exit 2 ;;
+esac
 
 [[ $EUID -eq 0 ]] || { echo "run with sudo" >&2; exit 1; }
 TARGET_USER="${SUDO_USER:-${NEON_CLIENT_USER:-root}}"
@@ -122,14 +135,14 @@ echo "==> initial backup"
 systemctl start neon-backup.service
 
 if [[ -n "$TARGET_HOME" && "$TARGET_USER" != root ]]; then
-  echo "==> client config + Claude skills for $TARGET_USER"
+  echo "==> client config + Claude skills for $TARGET_USER ($CONTEXT context)"
   CFG_DIR="$TARGET_HOME/.config/neon"
   install -d -o "$TARGET_USER" -g "$TARGET_USER" -m 0700 "$CFG_DIR"
   # NEON-39: the client config (also read by the Claude skills) gets a per-actor token, never the
   # admin token. The admin token stays in /etc/neon/neon.env; use it for token management with
   #   sudo bash -c 'set -a; . /etc/neon/neon.env; neon token list'
   NEON_URL="http://127.0.0.1:${NEON_PORT}" CFG="$CFG_DIR/config.json" TARGET_USER="$TARGET_USER" \
-    TOKEN_NAME="${NEON_CLIENT_TOKEN_NAME:-}" python3 - <<'PY'
+    TOKEN_NAME="${NEON_CLIENT_TOKEN_NAME:-}" CONTEXT="$CONTEXT" python3 - <<'PY'
 import json, os, re, urllib.error, urllib.request
 
 path, url, admin = os.environ["CFG"], os.environ["NEON_URL"], os.environ["NEON_TOKEN"]
@@ -175,17 +188,16 @@ else:
     cfg["token"] = issued["token"]
 cfg["url"] = url
 cfg.setdefault("default_project", "neon")
+cfg["context"] = os.environ["CONTEXT"]
 fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 with os.fdopen(fd, "w") as f:
     json.dump(cfg, f, indent=2)
 PY
   chown "$TARGET_USER:$TARGET_USER" "$CFG_DIR/config.json"; chmod 0600 "$CFG_DIR/config.json"
   install -d -o "$TARGET_USER" -g "$TARGET_USER" "$TARGET_HOME/.claude/skills"
+  PYTHONPATH="$REPO" python3 -m neon.workflows install-skills "$TARGET_HOME/.claude/skills" --context "$CONTEXT" >/dev/null
   for s in "$REPO"/skills/*/; do
-    name="$(basename "$s")"
-    rm -rf "$TARGET_HOME/.claude/skills/$name"
-    cp -r "$s" "$TARGET_HOME/.claude/skills/$name"
-    chown -R "$TARGET_USER:$TARGET_USER" "$TARGET_HOME/.claude/skills/$name"
+    chown -R "$TARGET_USER:$TARGET_USER" "$TARGET_HOME/.claude/skills/$(basename "$s")"
   done
 fi
 

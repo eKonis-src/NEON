@@ -331,8 +331,11 @@ def build_parser() -> argparse.ArgumentParser:
                                    " server's NEON_PUBLIC_URL when it has one)")
     ui.add_argument("--open", action="store_true", help="open it in the default browser")
     ui.add_argument("--no-token", action="store_true", help="leave the token out of the URL")
-    sub.add_parser("mcp", help="run an MCP server on stdin/stdout (for Claude Desktop, Claude Code and other"
-                               " MCP clients), using this client's URL, token and default project")
+    mc = sub.add_parser("mcp", help="run an MCP server on stdin/stdout (for Claude Desktop, Claude Code and other"
+                                    " MCP clients), using this client's URL, token and default project")
+    mc.add_argument("--context", choices=["extended", "small"],
+                    help="size of the workflows it serves (default: NEON_CONTEXT, else \"context\" in the config"
+                         " file, else extended)")
     sm = sub.add_parser("summary", help="project dashboard: brief, state, version, counts, urgent tickets,"
                                         " attention items")
     sm.add_argument("--stale-days", type=int, help="days a blocked or in_progress ticket may go without"
@@ -676,8 +679,12 @@ def run(argv=None) -> object:
             webbrowser.open(link)
         return link
     if cmd == "mcp":
-        from . import mcp
-        raise SystemExit(mcp.serve(c, project))
+        from . import mcp, workflows
+        try:
+            context = workflows.configured_context(cfg, args.context)
+        except ValueError as e:
+            raise SystemExit(f"neon: {e}") from None
+        raise SystemExit(mcp.serve(c, project, context=context))
     if cmd == "summary":
         qs = f"?stale_days={args.stale_days}" if args.stale_days is not None else ""
         return c.request("GET", f"/api/v1/projects/{need_project()}/summary{qs}")
