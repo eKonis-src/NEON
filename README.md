@@ -66,6 +66,13 @@ get the `small` or `extended` workflows (`--context small|extended`; see
 upgrade (take a backup first: `sudo systemctl start neon-backup.service`). NEON listens on `127.0.0.1:6366` only; to reach it from other machines, put it behind
 Caddy or Tailscale as described in [Remote access](docs/DOCUMENTATION.md#remote-access).
 
+Prefer Docker? Run the published image instead (details in [Docker](docs/DOCUMENTATION.md#docker)):
+
+```bash
+docker run -d --name neon --restart unless-stopped -p 127.0.0.1:6366:6366 -v neon-data:/data ghcr.io/ekonis-src/neon-tickets:latest
+docker exec neon neon whoami
+```
+
 ### 2. Register your project
 
 ```bash
@@ -115,6 +122,7 @@ Everything else is in **[docs/DOCUMENTATION.md](docs/DOCUMENTATION.md)**:
 - [Install on a server](docs/DOCUMENTATION.md#install-on-a-server): what the installer puts where,
   [project settings](docs/DOCUMENTATION.md#project-settings) (triage policy, completion status) and
   [tokens](docs/DOCUMENTATION.md#tokens-and-who-shows-up-in-the-audit-log)
+- [Docker](docs/DOCUMENTATION.md#docker): the container image and Docker Compose
 - [Remote access](docs/DOCUMENTATION.md#remote-access) with Caddy, Tailscale or an SSH tunnel
 - [Add a collaborator](docs/DOCUMENTATION.md#add-a-collaborator)
 - [Use NEON Tickets with Claude](docs/claude.md): the skills, what triage records,

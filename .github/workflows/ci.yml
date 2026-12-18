@@ -17,7 +17,7 @@ jobs:
       - run: ruff check .
       - run: python -m compileall -q neon tests
       - name: shellcheck
-        run: shellcheck scripts/*.sh bin/neon
+        run: shellcheck scripts/*.sh bin/neon deploy/docker/*.sh
       - name: skills have frontmatter
         run: |
           for f in skills/*/SKILL.md; do
