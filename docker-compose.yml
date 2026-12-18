@@ -1,0 +1,24 @@
+# NEON Tickets with Docker Compose (NEON-108): `docker compose up -d`, then
+# `docker compose exec neon neon whoami`. See docs/DOCUMENTATION.md#docker.
+services:
+  neon:
+    image: ghcr.io/ekonis-src/neon-tickets:${NEON_VERSION:-latest}
+    build: .
+    container_name: neon
+    restart: unless-stopped
+    init: true
+    ports:
+      # Loopback only: put Caddy or Tailscale HTTPS in front for other machines.
+      - "127.0.0.1:${NEON_PORT:-6366}:6366"
+    volumes:
+      - neon-data:/data
+    environment:
+      # Leave NEON_TOKEN unset to have one generated in the volume (`docker compose exec neon neon-token`).
+      NEON_TOKEN: ${NEON_TOKEN:-}
+      NEON_PUBLIC_URL: ${NEON_PUBLIC_URL:-}
+      NEON_ALLOWED_HOSTS: ${NEON_ALLOWED_HOSTS:-}
+      NEON_BACKUP_INTERVAL_HOURS: ${NEON_BACKUP_INTERVAL_HOURS:-6}
+      NEON_LOG_LEVEL: ${NEON_LOG_LEVEL:-INFO}
+
+volumes:
+  neon-data:
