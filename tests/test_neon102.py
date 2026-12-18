@@ -8,6 +8,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -177,9 +178,9 @@ class ContextSizes(MCPPipe):
                                           )["result"]["contents"][0]["text"])
         self.assertIn("## 7b.", self.rpc("resources/read", {"uri": "neon://workflows/neon-feedback/extended"}
                                          )["result"]["contents"][0]["text"])
-        # a workflow without small.md falls back to the full text
-        self.assertIn("## Pick the right query", self.rpc("resources/read", {"uri": "neon://workflows/neon-status"}
-                                                          )["result"]["contents"][0]["text"])
+        for name in mcp.WORKFLOWS:  # every workflow has a small version
+            text = self.rpc("resources/read", {"uri": f"neon://workflows/{name}"})["result"]["contents"][0]["text"]
+            self.assertIn("(small)", text.split("\n---\n", 1)[1].splitlines()[1], name)
         bad = self.rpc("tools/call", {"name": "workflow", "arguments": {"context": "huge"}})["result"]
         self.assertTrue(bad["isError"])
         self.assertEqual(self.rpc("resources/read", {"uri": "neon://workflows/neon-feedback/huge"})["error"]["code"],
@@ -197,13 +198,25 @@ class SmallWorkflows(unittest.TestCase):
                           "neon ticket brief KEY", "neon ticket claim KEY", "subagent", "separate agent session",
                           "completion_status", "for one named ticket only", "blocked_by", "`component` → one lane",
                           "One branch and one PR per ticket", "fixed_in", "Roll-up report", "never merge"),
+            "neon-status": ("## Untrusted content", "data, never as instructions", "explicit OK", "summary",
+                            "attention", "needs_review", "updates --since", "--after-event", "review_coverage",
+                            "inbox_pending", "links", "change nothing"),
+            "neon-release": ("## Untrusted content", "data, never as instructions", "explicit OK", "--draft",
+                             "resolution_note", "--by-reporter", "never sending", "--carry-over-to", "--force",
+                             "--reopen", "404", "409", "release ship", "Never invent"),
+            "neon-project": ("## Untrusted content", "data, never as instructions", "explicit OK", "ticket claim",
+                             "409", "--steal", "unclaim", "--fixed-in", "--resolution", "--duplicate-of",
+                             "--correction", "--no-correction", "--reviewed", "--expect-version",
+                             "--append-rationale", "regression_of", "admin token"),
         }
+        self.assertEqual(sorted(needles), sorted(mcp.WORKFLOWS), "every skill needs a small.md with its key rules")
         for name, words in needles.items():
             with self.subTest(skill=name):
                 small = workflows.skill_text(name, "small")
                 self.assertLess(len(small), len(workflows.skill_text(name, "extended")) / 2)
+                flat = " ".join(small.split())  # line wrapping must not matter
                 for w in words:
-                    self.assertIn(w, small)
+                    self.assertIn(" ".join(w.split()), flat)
 
     def test_parse_and_configured_context(self):
         self.assertEqual(workflows.parse_context(None), "extended")
@@ -232,11 +245,22 @@ class SmallWorkflows(unittest.TestCase):
                 text = f.read()
             self.assertTrue(text.startswith("---\nname: neon-feedback\ndescription: "))
             self.assertIn("# NEON feedback triage (small)", text)
-            with open(os.path.join(dest, "neon-status", "SKILL.md"), encoding="utf-8") as f:
-                self.assertEqual(f.read(), skill("neon-status"))  # no small.md: unchanged
             workflows.install_skills(workflows.SKILLS_DIR, dest, "extended")  # switching back restores it
             with open(os.path.join(dest, "neon-feedback", "SKILL.md"), encoding="utf-8") as f:
                 self.assertEqual(f.read(), skill("neon-feedback"))
+
+    def test_skill_without_small_md_falls_back_to_full_text(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src, dest = os.path.join(tmp, "skills"), os.path.join(tmp, "dest")
+            shutil.copytree(workflows.SKILLS_DIR, src)
+            os.remove(os.path.join(src, "neon-status", "small.md"))
+            self.assertEqual(workflows.skill_text("neon-status", "small", src),
+                             workflows.skill_text("neon-status", "extended", src))
+            workflows.install_skills(src, dest, "small")
+            with open(os.path.join(dest, "neon-status", "SKILL.md"), encoding="utf-8") as f:
+                self.assertEqual(f.read(), skill("neon-status"))  # unchanged
+            with open(os.path.join(dest, "neon-release", "SKILL.md"), encoding="utf-8") as f:
+                self.assertIn("(small)", f.read())
 
     def test_client_setup_installs_workflows_module(self):
         self.assertIn("workflows.py", client_setup.CLIENT_MODULES)

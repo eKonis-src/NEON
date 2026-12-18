@@ -27,6 +27,7 @@ skills, the CLI, the HTTP API and operations. For a short introduction and a Qui
 - [Operations](#operations): health, metrics access, connection limits, backups, webhooks
   - [GitHub pull-request webhook](#github-pull-request-webhook)
 - [Development](#development)
+  - [Maintaining the small workflows](#maintaining-the-small-workflows-known-cost-further-development)
   - [Triage eval (`make eval-triage`)](#triage-eval-make-eval-triage)
 - [Layout](#layout)
 
@@ -461,11 +462,20 @@ resources are listed and `workflow` answers with an error naming the missing fil
 
 #### Context size: small or extended
 
-Every workflow comes in two sizes. `extended` is the full skill (`neon-feedback`: about 20 KB, roughly
-5,000 tokens). `small` is a condensed version with the same rules and fewer examples (`neon-feedback`:
-about 4 KB, roughly 1,000 tokens), for local models and others with a small context window. Workflows
-without a condensed version (`neon-status`, `neon-release`, `neon-project`, already shorter) are
-served in full either way.
+Every workflow comes in two sizes. `extended` is the full skill (`SKILL.md`). `small` is a condensed
+version with the same rules and fewer examples and details (`small.md` next to it), for local models
+and others with a small context window:
+
+| workflow | extended | small |
+|----------|----------|-------|
+| `neon-feedback` | about 19 KB (~5,000 tokens) | about 4 KB (~1,000 tokens) |
+| `neon-project` | about 13 KB | about 3 KB |
+| `neon-release` | about 11 KB | about 3 KB |
+| `neon-work` | about 10 KB | about 3 KB |
+| `neon-status` | about 7 KB | about 3 KB |
+
+A skill folder without a `small.md` (for example a skill you add yourself) is served in full in both
+sizes.
 
 Setup asks which size to use when it runs on a terminal (`install.sh` and `install.sh --client`), or
 takes `--context small|extended` (default `extended` when nobody can be asked). The choice is stored
@@ -1018,6 +1028,30 @@ make eval-triage   # golden-set eval of the neon-feedback skill (calls Claude; s
 CI (`.github/workflows/ci.yml`) runs ruff, shellcheck and a skill frontmatter check. It runs
 the tests on Python 3.10, 3.12 and 3.13, the smoke test, and a full `install.sh` on a systemd runner
 that checks the service, the health unit and `/readyz`. It also runs every night.
+
+### Maintaining the small workflows (known cost, further development)
+
+Each skill exists twice, `SKILL.md` and its hand-written `small.md`, so every rule change has to be
+made in both. `tests/test_neon102.py` (`test_small_versions_keep_the_rules`) catches a small version
+that loses a key rule. It checks a list of required phrases per skill and that the small version is
+under half the full one's length. That list is maintained by hand too. It does not detect a rule
+added to `SKILL.md` and never copied over, and it does not measure whether a model triages as well
+with the small text. When you change a skill, update its `small.md` in the same change and add the
+new rule's phrase to the test.
+
+Ideas to reduce this cost later, none of them done yet:
+
+- **Generate `small.md` from `SKILL.md`.** Mark the essential parts of `SKILL.md` (for example
+  `<!-- small -->` ... `<!-- /small -->` blocks, or one `small:` summary line per section) and build the
+  small version from them in `neon/workflows.py`. There is then one file per skill and nothing to
+  drift, at the cost of a slightly noisier `SKILL.md`.
+- **Rule IDs.** Tag each rule in both files (`[R-dedupe]`, `[R-untrusted]`...) and have the test
+  require the same set of IDs in both, so a rule missing from either side fails.
+- **Evaluate both sizes.** Let `make eval-triage` run the golden set with `small.md` as well, and with
+  a local model as the agent, and report agreement per size. That measures what the phrase test
+  cannot: whether the condensed text still produces the same triage.
+- **CI reminder.** Fail (or warn) when a pull request changes a `SKILL.md` without touching its
+  `small.md`, unless the PR says why.
 
 ### Triage eval (`make eval-triage`)
 

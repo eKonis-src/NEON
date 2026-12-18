@@ -2,6 +2,8 @@
 
 `extended` is each skill's full SKILL.md; `small` is its condensed `small.md` (same rules, fewer
 examples) for models with a small context window, falling back to the full text where a skill has none.
+Both files are maintained by hand: change them together (see "Maintaining the small workflows" in
+docs/DOCUMENTATION.md for the known cost and ways to reduce it).
 `neon mcp` serves them to any MCP client, and setup installs the chosen size as the Claude skills.
 
 The size is chosen at setup (`install.sh [--client] --context small|extended`, stored as "context" in
