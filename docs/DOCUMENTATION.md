@@ -33,8 +33,8 @@ skills, the CLI, the HTTP API and operations. For a short introduction and a Qui
 
 ## Overview
 
-An AI-native ticket service. You hand raw feedback to a Claude session; Claude reads the
-project's brief and current state, splits the feedback into issues, checks for duplicates,
+An AI-native ticket service. You hand raw feedback to an AI agent (a Claude Code session, or any
+MCP client, including local models); the agent reads the project's brief and current state, splits the feedback into issues, checks for duplicates,
 classifies each one, gives it an urgency (P0–P3), suggests a target release and files it with
 its reasoning. NEON stores the tickets and keeps a full audit trail. You can then ask what's
 going on, what changed, or for patch notes.
@@ -42,17 +42,17 @@ going on, what changed, or for patch notes.
 - **Zero dependencies**: Python 3.10+ standard library and SQLite (WAL mode, FTS5 for ticket search: included in the python.org, Debian/Ubuntu and GitHub Actions builds). No pip install.
 - **Robust**: transactional writes, append-only audit log, schema migrations, systemd watchdog,
   health-probe timer that restarts the service, and integrity-checked backups every 6h with retention.
-- **Agent-first**: JSON everywhere, a `neon` CLI built for tool use, an MCP server, and five Claude skills.
+- **Agent-first**: JSON everywhere, a `neon` CLI built for tool use, an MCP server, and five workflows served as Claude skills and over MCP.
 - **Measured triage**: accuracy on human-reviewed tickets only, random audit samples, a calibration
-  report for the confidence threshold, and past corrections fed back to Claude as precedents.
+  report for the confidence threshold, and past corrections fed back to the triage agent as precedents.
 - **Closes the loop**: web UI editing, ticket watchers with notifications, an optional GitHub
   pull-request webhook, and per-reporter "you asked, we shipped" drafts at release time.
 
 ```
- feedback ──▶ Claude session ──(neon-feedback skill)──▶ neon CLI ──HTTP+token──▶ neon server ──▶ SQLite (WAL)
-                    ▲                                                              │                 │
-                    └──── neon-status / neon-release / neon-project skills ◀───────┘     neon-backup.timer (6h)
-                                                                                         neon-health.timer (2m)
+ feedback ──▶ AI agent ──(neon-feedback workflow)──▶ neon CLI or MCP ──HTTP+token──▶ neon server ──▶ SQLite (WAL)
+                 ▲                                                                        │             │
+                 └──── neon-status / neon-release / neon-project workflows ◀──────────────┘         neon-backup.timer (6h)
+                                                                                                    neon-health.timer (2m)
 ```
 
 ## Install on a server
