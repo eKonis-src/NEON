@@ -25,6 +25,9 @@ with their own token.
   agents, one branch and pull request per ticket.
 - **Agent-first CLI and API.** Everything speaks JSON. The `neon` CLI is built for tool use, and
   `neon mcp` exposes the same functions to any MCP client.
+- **Not tied to Claude.** `neon mcp` also serves the triage workflow itself (as MCP prompts,
+  resources and a `workflow` tool), so other MCP clients and local models get the same rules
+  as the Claude skills. See [Other MCP clients and local models](docs/DOCUMENTATION.md#other-mcp-clients-and-local-models).
 - **A web UI for people.** A dashboard, ticket list, ticket details with the triage reasoning,
   releases with patch notes and the activity log. Product and support people can edit tickets,
   comment, and confirm or correct the AI's triage from the browser, without the CLI.
@@ -118,8 +121,9 @@ Everything else is in **[docs/DOCUMENTATION.md](docs/DOCUMENTATION.md)**:
 - [Add a collaborator](docs/DOCUMENTATION.md#add-a-collaborator)
 - [Using it from Claude](docs/DOCUMENTATION.md#using-it-from-claude): the skills, triage rules,
   [measuring and tuning AI triage](docs/DOCUMENTATION.md#measuring-and-tuning-ai-triage), the
-  [feedback inbox](docs/DOCUMENTATION.md#feedback-inbox-unattended-intake) and the
-  [MCP server](docs/DOCUMENTATION.md#mcp-server-neon-mcp)
+  [feedback inbox](docs/DOCUMENTATION.md#feedback-inbox-unattended-intake), the
+  [MCP server](docs/DOCUMENTATION.md#mcp-server-neon-mcp) and
+  [other MCP clients and local models](docs/DOCUMENTATION.md#other-mcp-clients-and-local-models)
 - [Web UI](docs/DOCUMENTATION.md#web-ui)
 - [CLI reference](docs/DOCUMENTATION.md#cli)
 - [HTTP API](docs/DOCUMENTATION.md#http-api), including

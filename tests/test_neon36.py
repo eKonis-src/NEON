@@ -17,7 +17,8 @@ from neon.cli import Client  # noqa: E402
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 EXPECTED_TOOLS = {"summary", "ticket_list", "ticket_show", "ticket_similar", "suggest_release", "ticket_create",
-                  "ticket_report", "ticket_update", "patchnotes", "inbox_list", "inbox_drain", "inbox_resolve"}
+                  "ticket_report", "ticket_update", "patchnotes", "inbox_list", "inbox_drain", "inbox_resolve",
+                  "triage_precedents", "ticket_link", "workflow"}  # last three: NEON-102
 
 
 class MCPPipe(HTTPCase):
@@ -79,7 +80,8 @@ class TestProtocol(MCPPipe):
         res = self.init("2025-06-18")
         self.assertEqual(res["protocolVersion"], "2025-06-18")
         self.assertEqual(res["serverInfo"], {"name": "neon", "title": "NEON tickets", "version": __version__})
-        self.assertEqual(res["capabilities"], {"tools": {"listChanged": False}})
+        self.assertEqual(res["capabilities"], {"tools": {"listChanged": False}, "prompts": {"listChanged": False},
+                                               "resources": {"listChanged": False}})  # NEON-102
         self.assertIn("ticket_similar", res["instructions"])
         self.assertEqual(self.rpc("initialize", {"protocolVersion": "2024-11-05"})["result"]["protocolVersion"],
                          "2024-11-05")
@@ -108,7 +110,7 @@ class TestProtocol(MCPPipe):
         self.send({"jsonrpc": "2.0", "id": 99})
         self.assertEqual(self.recv(), {"jsonrpc": "2.0", "id": 99,
                                        "error": {"code": mcp.INVALID_REQUEST, "message": "invalid request"}})
-        self.assertEqual(self.rpc("resources/list")["error"]["code"], mcp.METHOD_NOT_FOUND)
+        self.assertEqual(self.rpc("completion/complete")["error"]["code"], mcp.METHOD_NOT_FOUND)
         self.assertEqual(self.rpc("tools/call", {"name": "rm_rf"})["error"]["code"], mcp.INVALID_PARAMS)
         self.assertEqual(self.rpc("ping")["result"], {})
         # notifications get no reply; the next reply belongs to the next request
