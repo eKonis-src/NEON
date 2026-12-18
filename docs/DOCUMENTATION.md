@@ -283,7 +283,7 @@ The server must be reachable from their machine first (see [Remote access](#remo
    ```
 
    The output holds the `token` (shown once) and a `setup_command` such as
-   `git clone --depth 1 https://github.com/eKonis-src/NEON.git neon-client && neon-client/scripts/install.sh --client --url https://neon.example.com --token-file -`
+   `git clone --depth 1 https://github.com/eKonis-src/NEON-Tickets.git neon-client && neon-client/scripts/install.sh --client --url https://neon.example.com --token-file -`
    (the URL is the server's `NEON_PUBLIC_URL`; `NEON_REPO_URL` overrides the clone URL).
 2. Send alice the command, and the token separately (password manager or direct message).
 3. Alice runs the command on her machine (Python 3.10+ and git) and pastes the token when it asks

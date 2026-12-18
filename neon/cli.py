@@ -200,7 +200,7 @@ def public_base(c: Client) -> str:
     return base
 
 
-DEFAULT_REPO_URL = "https://github.com/eKonis-src/NEON.git"
+DEFAULT_REPO_URL = "https://github.com/eKonis-src/NEON-Tickets.git"
 
 
 def setup_instructions(c: Client, name: str) -> dict:

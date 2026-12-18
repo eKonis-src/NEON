@@ -54,7 +54,7 @@ tickets, and everyone (people and agents alike) talks to it through the same `ne
 On the machine that will host NEON (Linux with systemd and Python 3.10+):
 
 ```bash
-git clone https://github.com/eKonis-src/NEON.git NEON && cd NEON
+git clone https://github.com/eKonis-src/NEON-Tickets.git NEON && cd NEON
 sudo ./scripts/install.sh
 neon whoami
 ```
