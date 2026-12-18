@@ -1,0 +1,26 @@
+name: skills-small-md
+
+# NEON-102 reminder: a pull request that changes skills/<skill>/SKILL.md should change its small.md too,
+# or say in its description why not ("small.md unchanged: <reason>"). Separate from ci.yml so that
+# editing the description re-runs only this check.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+    paths: ["skills/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  small-md:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: SKILL.md changes come with small.md changes
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/check_small_md.py --base "$BASE_SHA"

@@ -86,7 +86,8 @@ class TestClientInstall(ClientSetupCase):
         self.assertEqual(stat.S_IMODE(os.stat(os.path.dirname(self.config_path)).st_mode), 0o700)
         with open(self.config_path) as f:
             cfg = json.load(f)
-        self.assertEqual(cfg, {"url": self.url, "token": self.alice, "actor": "alice", "default_project": "demo"})
+        self.assertEqual(cfg, {"url": self.url, "token": self.alice, "actor": "alice", "default_project": "demo",
+                               "context": "extended"})  # NEON-102: default workflow size, no terminal to ask on
 
         # skills for Claude Code
         skills = os.path.join(self.home, ".claude/skills")

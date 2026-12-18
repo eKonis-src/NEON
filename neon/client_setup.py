@@ -3,7 +3,10 @@ machine that is not the server. No sudo, no systemd, no database. Run through th
 
     ./scripts/install.sh --client --url https://neon.example.com --token-file -    # paste the token
 
-or directly: python3 -m neon.client_setup --url URL --token-file FILE|- [--project SLUG]
+or directly: python3 -m neon.client_setup --url URL --token-file FILE|- [--project SLUG] [--context small|extended]
+
+--context picks the size of the workflows given to AI clients (Claude skills and `neon mcp`): extended (full)
+or small (condensed, for local or small-context models). Asked on a terminal when not given (NEON-102).
 
 The token is read from a file or stdin (hidden prompt on a terminal), never from the command line, so
 it does not end up in shell history or `ps`. Nothing is written until the server has accepted it.
@@ -20,12 +23,13 @@ import subprocess
 import sys
 import tempfile
 
+from . import workflows
 from .cli import Client
 from .config import parse_flag, parse_public_url
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # Only the client side of the package is installed: no server, store, database or backup code.
-CLIENT_MODULES = ("__init__.py", "cli.py", "config.py", "table.py", "client_setup.py", "mcp.py")
+CLIENT_MODULES = ("__init__.py", "cli.py", "config.py", "table.py", "client_setup.py", "mcp.py", "workflows.py")
 
 
 def fail(msg: str) -> SystemExit:
@@ -67,7 +71,8 @@ def check_server(url: str, token: str) -> dict:
     return {"identity": identity, "projects": [p["slug"] for p in projects if isinstance(p, dict)]}
 
 
-def write_config(path: str, url: str, token: str, actor: str, project: str | None, projects: list) -> dict:
+def write_config(path: str, url: str, token: str, actor: str, project: str | None, projects: list,
+                 context: str | None = None) -> dict:
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
     try:
         with open(path) as f:
@@ -77,6 +82,8 @@ def write_config(path: str, url: str, token: str, actor: str, project: str | Non
     except (OSError, ValueError):
         cfg = {}
     cfg.update({"url": url, "token": token, "actor": actor})
+    if context:
+        cfg["context"] = context
     if project:
         cfg["default_project"] = project
     elif cfg.get("default_project") not in projects and len(projects) == 1:
@@ -95,7 +102,7 @@ def write_config(path: str, url: str, token: str, actor: str, project: str | Non
     return cfg
 
 
-def install_files(prefix: str, bin_dir: str, skills_dir: str) -> list[str]:
+def install_files(prefix: str, bin_dir: str, skills_dir: str, context: str = workflows.DEFAULT_CONTEXT) -> list[str]:
     """CLI code -> prefix (atomically replaced), prefix/bin/neon -> bin_dir/neon, skills -> skills_dir."""
     os.makedirs(os.path.dirname(prefix) or ".", exist_ok=True)
     stage = tempfile.mkdtemp(prefix=".neon-stage.", dir=os.path.dirname(prefix) or ".")
@@ -114,15 +121,7 @@ def install_files(prefix: str, bin_dir: str, skills_dir: str) -> list[str]:
     if os.path.islink(link) or os.path.exists(link):
         os.unlink(link)
     os.symlink(os.path.join(prefix, "bin", "neon"), link)
-    os.makedirs(skills_dir, exist_ok=True)
-    installed = []
-    for name in sorted(os.listdir(os.path.join(prefix, "skills"))):
-        dest = os.path.join(skills_dir, name)
-        if os.path.isdir(dest):
-            shutil.rmtree(dest)
-        shutil.copytree(os.path.join(prefix, "skills", name), dest)
-        installed.append(name)
-    return installed
+    return workflows.install_skills(os.path.join(prefix, "skills"), skills_dir, context)
 
 
 def main(argv=None) -> int:
@@ -136,6 +135,8 @@ def main(argv=None) -> int:
     p.add_argument("--bin-dir", default=os.environ.get("NEON_BIN_DIR", os.path.join(home, ".local/bin")))
     p.add_argument("--skills-dir", default=os.path.join(home, ".claude", "skills"))
     p.add_argument("--config", default=os.environ.get("NEON_CONFIG") or os.path.join(home, ".config/neon/config.json"))
+    p.add_argument("--context", choices=workflows.CONTEXTS,
+                   help="workflow size for AI clients: extended (full) or small (condensed); asked on a terminal")
     args = p.parse_args(argv)
     try:
         url = parse_public_url(args.url, parse_flag(os.environ.get("NEON_ALLOW_INSECURE_HTTP")), name="--url")
@@ -145,11 +146,13 @@ def main(argv=None) -> int:
     print(f"==> checking {url}")
     who = check_server(url, token)
     print(f"    token accepted: you are '{who['identity']}' (projects: {', '.join(who['projects']) or 'none'})")
+    context = args.context or (workflows.ask_context() if sys.stdin.isatty() else workflows.DEFAULT_CONTEXT)
     print(f"==> CLI -> {args.prefix}, {args.bin_dir}/neon")
     skills = install_files(os.path.abspath(args.prefix), os.path.abspath(args.bin_dir),
-                           os.path.abspath(args.skills_dir))
-    print(f"==> Claude skills -> {args.skills_dir}: {', '.join(skills)}")
-    cfg = write_config(os.path.abspath(args.config), url, token, who["identity"], args.project, who["projects"])
+                           os.path.abspath(args.skills_dir), context)
+    print(f"==> Claude skills -> {args.skills_dir}: {', '.join(skills)} ({context} context)")
+    cfg = write_config(os.path.abspath(args.config), url, token, who["identity"], args.project, who["projects"],
+                       context)
     print(f"==> config -> {args.config} (mode 0600)")
     on_path = [os.path.abspath(d) for d in os.environ.get("PATH", "").split(os.pathsep) if d]
     if os.path.abspath(args.bin_dir) not in on_path:
