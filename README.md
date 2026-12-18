@@ -1,6 +1,6 @@
-# NEON
+# NEON Tickets
 
-NEON is an AI-native ticket service. Instead of filling in forms, you hand raw feedback (a bug
+NEON Tickets (NEON for short) is an AI-native ticket service. Instead of filling in forms, you hand raw feedback (a bug
 report, a Slack thread, notes from a customer call) to a Claude session. Claude reads your
 project's brief and current state, splits the feedback into separate issues, checks for
 duplicates, classifies each one, gives it an urgency (P0–P3), suggests a target release and files
@@ -102,16 +102,10 @@ neon ui --open
 
 ### 5. Use it from Claude
 
-In any Claude Code session on a machine set up as above, just talk:
-
-- "Log this feedback: *users on Safari can't log in since yesterday, also someone wants CSV export*"
-- "What's going on with myapp?" or "What changed since Monday?"
-- "Close APP-12, fixed in a1b2c3" or "APP-15 is a duplicate of APP-9"
-- "Write the patch notes for 1.1.0" or "Ship 1.1.0 and move what's left to 1.1.1"
-- "Work on APP-12" to have a Claude coding agent implement a ticket and open a pull request
-
-The skills behind these are `neon-feedback`, `neon-status`, `neon-project`, `neon-release` and
-`neon-work`; see [Using it from Claude](docs/DOCUMENTATION.md#using-it-from-claude).
+In any Claude Code session on a machine set up as above, just talk: "Log this feedback: ...",
+"What changed since Monday?", "Ship 1.1.0". See **[Use NEON Tickets with Claude](docs/claude.md)** for
+the skills and what to say. Other MCP clients and local models: see
+[Other MCP clients and local models](docs/DOCUMENTATION.md#other-mcp-clients-and-local-models).
 
 ## Documentation
 
@@ -122,10 +116,10 @@ Everything else is in **[docs/DOCUMENTATION.md](docs/DOCUMENTATION.md)**:
   [tokens](docs/DOCUMENTATION.md#tokens-and-who-shows-up-in-the-audit-log)
 - [Remote access](docs/DOCUMENTATION.md#remote-access) with Caddy, Tailscale or an SSH tunnel
 - [Add a collaborator](docs/DOCUMENTATION.md#add-a-collaborator)
-- [Using it from Claude](docs/DOCUMENTATION.md#using-it-from-claude): the skills, triage rules,
-  [measuring and tuning AI triage](docs/DOCUMENTATION.md#measuring-and-tuning-ai-triage), the
-  [feedback inbox](docs/DOCUMENTATION.md#feedback-inbox-unattended-intake), the
-  [MCP server](docs/DOCUMENTATION.md#mcp-server-neon-mcp) and
+- [Use NEON Tickets with Claude](docs/claude.md): the skills, what triage records,
+  [measuring and tuning AI triage](docs/claude.md#measuring-and-tuning-ai-triage) and the
+  [feedback inbox](docs/claude.md#feedback-inbox-unattended-intake)
+- [MCP clients](docs/DOCUMENTATION.md#mcp-clients): the [MCP server](docs/DOCUMENTATION.md#mcp-server-neon-mcp) and
   [other MCP clients and local models](docs/DOCUMENTATION.md#other-mcp-clients-and-local-models)
 - [Web UI](docs/DOCUMENTATION.md#web-ui)
 - [CLI reference](docs/DOCUMENTATION.md#cli)
