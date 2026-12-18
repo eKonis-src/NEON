@@ -1,47 +1,48 @@
 # NEON Tickets
 
 NEON Tickets (NEON for short) is an AI-native ticket service. Instead of filling in forms, you hand raw feedback (a bug
-report, a Slack thread, notes from a customer call) to a Claude session. Claude reads your
-project's brief and current state, splits the feedback into separate issues, checks for
+report, a Slack thread, notes from a customer call) to an AI agent: a Claude Code session, or any
+MCP client, including local models. The agent reads your project's brief and current state, splits the feedback into separate issues, checks for
 duplicates, classifies each one, gives it an urgency (P0–P3), suggests a target release and files
 it with its reasoning. NEON stores the tickets and keeps a full audit trail, so you can later ask
 what's going on, what changed this week, or for the patch notes of a release.
 
-It is built for small teams that already work with Claude: one shared NEON server holds the
-tickets, and everyone (people and Claude agents alike) talks to it through the same `neon` CLI,
-with their own token.
+It is built for small teams that work with AI agents: one shared NEON server holds the
+tickets, and everyone (people and agents alike) talks to it through the same `neon` CLI or
+`neon mcp`, with their own token.
 
 ```
- feedback ──▶ Claude session ──(neon-feedback skill)──▶ neon CLI ──HTTP+token──▶ neon server ──▶ SQLite (WAL)
-                    ▲                                                              │                 │
-                    └──── neon-status / neon-release / neon-project skills ◀───────┘     neon-backup.timer (6h)
-                                                                                         neon-health.timer (2m)
+ feedback ──▶ AI agent ──(neon-feedback workflow)──▶ neon CLI or MCP ──HTTP+token──▶ neon server ──▶ SQLite (WAL)
+                 ▲                                                                        │             │
+                 └──── neon-status / neon-release / neon-project workflows ◀──────────────┘         neon-backup.timer (6h)
+                                                                                                    neon-health.timer (2m)
 ```
 
 ## Key features
 
-- **Claude does the triage.** Five Claude skills turn feedback into tickets, answer status
-  questions, write patch notes, manage the ticket workflow and hand tickets to coding
-  agents (Claude Code or others), one branch and pull request per ticket.
-- **Agent-first CLI and API.** Everything speaks JSON. The `neon` CLI is built for tool use, and
-  `neon mcp` exposes the same functions to any MCP client.
-- **Not tied to Claude.** `neon mcp` also serves the workflows themselves (triage, status,
-  releases, ticket lifecycle, coding agents) as MCP prompts, resources and a `workflow` tool, so
-  other MCP clients and local models get the same rules as the Claude skills. Setup offers a
-  `small` (condensed, for small-context models) or `extended` (full) version of them. See [Other MCP clients and local models](docs/DOCUMENTATION.md#other-mcp-clients-and-local-models).
+- **AI does the triage, with Claude or any other model.** Five workflows turn feedback into
+  tickets, answer status questions, write patch notes, manage the ticket workflow and hand
+  tickets to coding agents, one branch and pull request per ticket. Claude Code gets them as
+  skills ([Use NEON Tickets with Claude](docs/claude.md)); any other MCP client or local model
+  gets the same rules from `neon mcp` as prompts, resources and a `workflow` tool, in a `small`
+  (for small-context models) or `extended` version
+  ([Other MCP clients and local models](docs/DOCUMENTATION.md#other-mcp-clients-and-local-models)).
+- **Agent-first CLI and API.** Everything speaks JSON. The `neon` CLI is built for tool use,
+  `neon mcp` exposes the same functions to any MCP client, and the HTTP API describes itself at
+  `/api/v1/openapi.json`, with a stable code on every error.
 - **A web UI for people.** A dashboard, ticket list, ticket details with the triage reasoning,
   releases with patch notes and the activity log. Product and support people can edit tickets,
   comment, and confirm or correct the AI's triage from the browser, without the CLI.
 - **Unattended intake.** Slack, email or support webhooks can drop feedback into a project's
-  inbox, to be triaged later by Claude.
+  inbox, to be triaged later by an agent.
 - **Accountable, and honest about AI accuracy.** Every change is recorded in an append-only audit
   log under the name of the token that made it. AI triage accuracy is measured only on tickets a
   person actually reviewed; a random audit sample of auto-applied triage goes to review, a
-  calibration report suggests how much to trust the model's confidence, and Claude learns from
-  past corrections.
+  calibration report suggests how much to trust the model's confidence, and the triage agent
+  learns from past corrections.
 - **Closes the loop.** Watch tickets and get notified on assignment, comments and status changes;
   an optional GitHub webhook moves tickets to review and done as their pull requests open and
-  merge; at release time Claude drafts a "you asked, we shipped" message for each reporter.
+  merge; at release time the release workflow drafts a "you asked, we shipped" message for each reporter.
 - **Zero dependencies and robust.** Python 3.10+ standard library and SQLite only, no pip
   install. Transactional writes, schema migrations, a systemd watchdog, a health probe that
   restarts the service, and integrity-checked backups every 6 hours.
@@ -72,13 +73,13 @@ neon project create myapp --name "My App" --prefix APP --version 1.0.0 --brief-f
 neon -p myapp project update --state "Beta. 1.1.0 in progress."
 ```
 
-The brief and state are what Claude reads before it triages, so a few lines on what the product
+The brief and state are what the triage agent reads before it triages, so a few lines on what the product
 is and where it stands go a long way. Set `default_project` in `~/.config/neon/config.json` so
 you can drop `-p`. You can also just ask Claude: "add the project myapp to NEON".
 
 ### 3. Add a collaborator or a client-only machine
 
-Each person, and each machine that runs Claude, gets their own token. On the server:
+Each person, and each machine that runs an agent, gets their own token. On the server:
 
 ```bash
 sudo bash -c 'set -a; . /etc/neon/neon.env; neon token create alice'
