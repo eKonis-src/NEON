@@ -137,7 +137,7 @@ class TestConnectionCap(ServerCase):
         self.assertIn("connection limit (3) reached", logs.output[0])
         self.assertTrue(data.startswith(b"HTTP/1.1 503"), data)
         body = data.split(b"\r\n\r\n", 1)[1]
-        self.assertEqual(json.loads(body), {"error": "too many connections"})
+        self.assertEqual(json.loads(body), {"error": "too many connections", "code": "server_busy"})
         self.assertIn(b"Retry-After: 1", data)
         held[0].close()  # frees one slot
         self.assertEqual(self.healthz(), 200)

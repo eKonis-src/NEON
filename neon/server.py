@@ -2,17 +2,18 @@
 
     python3 -m neon.server
 
-Unauthenticated: GET /healthz, /readyz, /version, and /metrics unless NEON_METRICS_TOKEN is set
-(then /metrics needs `Authorization: Bearer` with that token or NEON_TOKEN). The web UI's static
-files (GET / and /ui/*, from NEON_WEB_DIR) are open too: they hold no data, and the page itself
-calls /api/v1 with a token the user enters.
+Unauthenticated: GET /healthz, /readyz, /version, /api/v1/openapi.json (NEON-82), and /metrics
+unless NEON_METRICS_TOKEN is set (then /metrics needs `Authorization: Bearer` with that token or
+NEON_TOKEN). The web UI's static files (GET / and /ui/*, from NEON_WEB_DIR) are open too: they hold
+no data, and the page itself calls /api/v1 with a token the user enters.
 POST /hooks/github (NEON-37) is the only write without a bearer token: it is off (404) unless
 NEON_GITHUB_WEBHOOK_SECRET is set, and every delivery must be signed with that secret.
-Everything under /api/v1 requires `Authorization: Bearer <token>`: the admin token ($NEON_TOKEN)
+Everything else under /api/v1 requires `Authorization: Bearer <token>`: the admin token ($NEON_TOKEN)
 or an active per-actor token (see /api/v1/tokens, admin only). The actor recorded in the audit
 log is derived from the token (its name, or `admin`); an `X-Neon-Actor` header that differs is
 kept only as an annotation: "alice (via claude)". Without NEON_TOKEN (localhost dev) the header,
 or "anonymous", is recorded as before.
+Every error body is {"error": "<text>", "code": "<code>"}, code one of store.ERROR_CODES (NEON-82).
 """
 from __future__ import annotations
 
@@ -30,7 +31,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import __version__, github, health
+from . import __version__, github, health, openapi
 from . import store as store_mod
 from .backup import last_backup
 from .config import Config, host_name, is_loopback_host
@@ -74,20 +75,26 @@ STATIC_CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-i
 
 class Forbidden(NeonError):
     status = 403
+    code = "forbidden"
 
 
 class PreconditionFailed(NeonError):
     status = 412
+    code = "precondition_failed"
 
 
 class UnsupportedMediaType(NeonError):
     status = 415
+    code = "unsupported_media_type"
 
 
 class MisdirectedRequest(NeonError):
     status = 421
+    code = "host_not_allowed"
 
 
+# /api/v1 paths served without a bearer token: the API description holds no data (NEON-82).
+PUBLIC_API_PATHS = ("/api/v1/openapi.json",)
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 SURROGATE_RE = re.compile("[\ud800-\udfff]")
 CONTROL_RE = re.compile("[\x01-\x08\x0b\x0c\x0e-\x1f\x7f]")  # C0 controls and DEL, not \t \n \r
@@ -151,12 +158,16 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(data)
         self._status = status
 
+    def _error(self, status: int, code: str, message: str, headers: dict | None = None):
+        """An error response: `error` (human text) plus `code`, one of store.ERROR_CODES (NEON-82)."""
+        self._send(status, {"error": message, "code": code}, headers=headers)
+
     def _content_length(self) -> int:
         """Declared body length. Negative or non-integer values are rejected (NEON-38, NEON-50):
         rfile.read(-1) would read to EOF and bypass max_body_bytes."""
         raw = (self.headers.get("Content-Length") or "0").strip()
         if not (raw.isascii() and raw.isdigit()):  # rejects "-1", "+5", "1e3", "abc", "²"
-            raise NeonError("invalid Content-Length header")
+            raise NeonError("invalid Content-Length header", code="invalid_content_length")
         return int(raw)
 
     def _reject_framing(self) -> bool:
@@ -166,11 +177,12 @@ class Handler(BaseHTTPRequestHandler):
         te = self.headers.get_all("Transfer-Encoding")
         if te:
             chunked = any("chunked" in v.lower() for v in te)
-            self._send(411 if chunked else 501,
-                       {"error": "Transfer-Encoding is not supported; send the body with Content-Length"},
-                       headers={"Connection": "close"})
+            self._error(411 if chunked else 501, "unsupported_transfer_encoding",
+                        "Transfer-Encoding is not supported; send the body with Content-Length",
+                        headers={"Connection": "close"})
         elif len(self.headers.get_all("Content-Length") or []) > 1:
-            self._send(400, {"error": "multiple Content-Length headers"}, headers={"Connection": "close"})
+            self._error(400, "invalid_content_length", "multiple Content-Length headers",
+                        headers={"Connection": "close"})
         else:
             return False
         self.close_connection = True
@@ -179,16 +191,16 @@ class Handler(BaseHTTPRequestHandler):
     def _json_body(self) -> dict:
         length = self._content_length()
         if length > self.cfg.max_body_bytes:
-            raise NeonError(f"request body larger than {self.cfg.max_body_bytes} bytes")
+            raise NeonError(f"request body larger than {self.cfg.max_body_bytes} bytes", code="body_too_large")
         if length == 0:
             return {}
         self._body_read = True
         try:
             body = json.loads(self.rfile.read(length))
         except (ValueError, UnicodeDecodeError):
-            raise NeonError("request body is not valid JSON") from None
+            raise NeonError("request body is not valid JSON", code="invalid_json") from None
         if not isinstance(body, dict):
-            raise NeonError("request body must be a JSON object")
+            raise NeonError("request body must be a JSON object", code="invalid_json")
         return clean_json(body)
 
     def _bearer(self) -> str:
@@ -311,30 +323,33 @@ class Handler(BaseHTTPRequestHandler):
             for m, pattern, name in ROUTES:
                 match = pattern.match(path)
                 if match and m == method:
-                    if path.startswith("/api/") and not self._authorized():
-                        self._send(401, {"error": "missing or invalid bearer token"})
+                    if path.startswith("/api/") and not self._authorized() and path not in PUBLIC_API_PATHS:
+                        self._error(401, "unauthorized", "missing or invalid bearer token")
                         return
                     if path.startswith("/api/") and store_mod.is_reserved_actor(self.headers.get("X-Neon-Actor")):
                         raise Forbidden("X-Neon-Actor names a reserved integration actor"
                                         f" ({', '.join(store_mod.RESERVED_ACTORS)}); use your own name")
                     if path == "/metrics" and not self._metrics_authorized():
-                        self._send(401, {"error": "missing or invalid bearer token"})
+                        self._error(401, "unauthorized", "missing or invalid bearer token")
                         return
                     getattr(self, name)(*(unquote(g) for g in match.groups()))
                     return
             allowed = any(p.match(path) for _, p, _ in ROUTES)
-            self._send(405 if allowed else 404, {"error": "method not allowed" if allowed else "not found"})
+            if allowed:
+                self._error(405, "method_not_allowed", "method not allowed")
+            else:
+                self._error(404, "not_found", "not found")
         except NeonError as e:
-            self._send(e.status, {"error": str(e), **e.details})
+            self._send(e.status, {"error": str(e), "code": e.code, **e.details})
         except TimeoutError:  # client stalled mid-body for NEON_REQUEST_TIMEOUT (NEON-42)
             self.close_connection = True
             try:
-                self._send(408, {"error": "request timeout"}, headers={"Connection": "close"})
+                self._error(408, "request_timeout", "request timeout", headers={"Connection": "close"})
             except OSError:
                 self._status = 408
         except Exception:  # noqa: BLE001
             log.exception("unhandled error on %s %s", method, self.path)
-            self._send(500, {"error": "internal server error"})
+            self._error(500, "internal_error", "internal server error")
         finally:
             if self.headers.get("Content-Length", "0").strip() not in ("", "0") and not self._body_read:
                 self.close_connection = True  # unread (or unparseable) body would corrupt the keep-alive stream
@@ -420,12 +435,12 @@ class Handler(BaseHTTPRequestHandler):
             raise store_mod.NotFound("not found")
         length = self._content_length()
         if length > self.cfg.max_body_bytes:
-            raise NeonError(f"request body larger than {self.cfg.max_body_bytes} bytes")
+            raise NeonError(f"request body larger than {self.cfg.max_body_bytes} bytes", code="body_too_large")
         self._body_read = True
         raw = self.rfile.read(length) if length else b""
         if not github.verify_signature(secret, raw, self.headers.get("X-Hub-Signature-256")):
             log.warning("github webhook: missing or invalid X-Hub-Signature-256 from %s", self.client_address[0])
-            self._send(401, {"error": "missing or invalid X-Hub-Signature-256"})
+            self._error(401, "invalid_signature", "missing or invalid X-Hub-Signature-256")
             return
         event = (self.headers.get("X-GitHub-Event") or "").strip()
         delivery = (self.headers.get("X-GitHub-Delivery") or "").strip()
@@ -439,9 +454,9 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(raw)
         except (ValueError, UnicodeDecodeError):
             raise NeonError("request body is not valid JSON (set the webhook's content type to"
-                            " application/json)") from None
+                            " application/json)", code="invalid_json") from None
         if not isinstance(payload, dict):
-            raise NeonError("request body must be a JSON object")
+            raise NeonError("request body must be a JSON object", code="invalid_json")
         result = github.handle_pull_request(self.store, clean_json(payload), delivery)
         changed = ",".join(c["key"] for c in result["changed"]) or "nothing"
         log.info("github webhook %s: pull_request %s, changed %s%s", delivery, result["action"], changed,
@@ -482,6 +497,11 @@ class Handler(BaseHTTPRequestHandler):
         self._send_static(rel)
 
     # ------------------------------------------------------------- meta
+    @route("GET", "/api/v1/openapi.json")
+    def openapi_doc(self):
+        """OpenAPI 3.1 description of every route and of the error codes (NEON-82). No token needed."""
+        self._send(200, openapi.build(ROUTES, Handler, __version__, self.cfg.public_url))
+
     @route("GET", "/api/v1/meta")
     def meta(self):
         """Enumerations clients need to build forms and filters, so they never hard-code them."""
@@ -647,7 +667,7 @@ class Handler(BaseHTTPRequestHandler):
         except StaleVersion as e:
             if if_match is None:
                 raise
-            raise PreconditionFailed(str(e)) from None
+            raise PreconditionFailed(str(e), code="stale_version") from None
         self._send(200, ticket, headers={"ETag": etag(ticket)})
 
     @route("GET", "/api/v1/tickets")
@@ -793,7 +813,7 @@ class Server(ThreadingHTTPServer):
     allow_reuse_address = True
     request_queue_size = 64
     webhooks: WebhookDispatcher | None = None
-    _BUSY_BODY = b'{"error": "too many connections"}\n'
+    _BUSY_BODY = b'{"error": "too many connections", "code": "server_busy"}\n'
     BUSY = (b"HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json; charset=utf-8\r\n"
             b"Content-Length: %d\r\nRetry-After: 1\r\nConnection: close\r\n\r\n%s" % (len(_BUSY_BODY), _BUSY_BODY))
 

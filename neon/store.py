@@ -183,9 +183,46 @@ PATCHNOTE_SECTIONS = [
 
 
 
+# Stable machine-readable error codes (NEON-82): every HTTP error body is
+# {"error": "<human text>", "code": "<one of these>", ...}. The text may change between versions; a code
+# never changes meaning once released. New codes may be added: clients should treat an unknown code like
+# the HTTP status alone. Listed in the OpenAPI document (GET /api/v1/openapi.json).
+ERROR_CODES = {
+    "invalid_request": "the request is invalid (a bad value, a broken rule); `error` says what",
+    "invalid_fields": "unknown or missing body fields; see unknown_fields, missing_fields, field_hints",
+    "invalid_json": "the request body is not valid JSON or not a JSON object",
+    "invalid_content_length": "Content-Length is not a non-negative integer, or is sent more than once",
+    "body_too_large": "the request body is larger than NEON_MAX_BODY_BYTES",
+    "unauthorized": "missing or invalid bearer token",
+    "invalid_signature": "missing or invalid X-Hub-Signature-256 on a GitHub webhook delivery",
+    "forbidden": "the token may not do this (admin only, reserved actor name, cross-origin request)",
+    "not_found": "no such route, project, ticket, release, inbox item or token",
+    "method_not_allowed": "the path exists but not with this method",
+    "request_timeout": "the client stalled while sending the request",
+    "conflict": "the request conflicts with the current state (workflow rule); `error` says what",
+    "already_exists": "the project, release, link or token to create already exists",
+    "claim_conflict": "claim refused: the ticket is claimed by someone else, or is not open",
+    "stale_version": "the ticket changed since it was read (expected_version: 409, If-Match: 412); re-read",
+    "unsupported_transfer_encoding": "Transfer-Encoding is not supported; send Content-Length",
+    "precondition_failed": "If-Match is not a NEON ticket ETag",
+    "unsupported_media_type": "a write body without auth must be Content-Type: application/json",
+    "host_not_allowed": "the Host header is not in NEON_ALLOWED_HOSTS",
+    "idempotency_key_reused": "the Idempotency-Key was already used for a different request",
+    "limit_exceeded": "a server-side limit was reached (e.g. pending inbox items)",
+    "internal_error": "unexpected server error (logged)",
+    "server_busy": "connection limit reached; retry after Retry-After",
+}
+
+
 class NeonError(Exception):
     status = 400
+    code = "invalid_request"  # one of ERROR_CODES (NEON-82)
     details: dict = {}  # extra JSON members for the HTTP error body (e.g. unknown_fields)
+
+    def __init__(self, *args, code: str | None = None):
+        super().__init__(*args)
+        if code is not None:
+            self.code = code
 
 
 class Invalid(NeonError):
@@ -194,21 +231,29 @@ class Invalid(NeonError):
 
 class NotFound(NeonError):
     status = 404
+    code = "not_found"
 
 
 class Conflict(NeonError):
     status = 409
+    code = "conflict"
 
 
 class TooMany(NeonError):
     status = 429
+    code = "limit_exceeded"
+
+
 class Unprocessable(NeonError):
     status = 422
+    code = "idempotency_key_reused"
 
 
 class StaleVersion(Conflict):
     """The ticket changed since the caller read it (expected_version / If-Match mismatch, NEON-59).
     409 for a body `expected_version`; the HTTP layer answers 412 when the check came from If-Match."""
+
+    code = "stale_version"
 
     def __init__(self, key: str, current: int, expected):
         want = ", ".join(str(v) for v in sorted(expected))
@@ -264,7 +309,7 @@ def check_fields(payload: dict, allowed, required=(), *, read_only=()) -> None:
     The error names each unknown field with a hint (a known alias or the closest allowed name) and
     carries `unknown_fields` / `missing_fields` lists for programmatic clients."""
     if not isinstance(payload, dict):
-        raise Invalid("request body must be a JSON object")
+        raise Invalid("request body must be a JSON object", code="invalid_json")
     allowed = tuple(allowed)
     unknown = [k for k in payload if k not in allowed]
     missing = [f for f in required if _missing(payload, f)]
@@ -293,7 +338,7 @@ def check_fields(payload: dict, allowed, required=(), *, read_only=()) -> None:
     if missing:
         parts.append(f"missing required field{'s' if len(missing) != 1 else ''}: "
                      + ", ".join(f"'{f}'" for f in missing))
-    err = Invalid("; ".join(parts) + f" (allowed: {', '.join(allowed) or 'none'})")
+    err = Invalid("; ".join(parts) + f" (allowed: {', '.join(allowed) or 'none'})", code="invalid_fields")
     err.details = {"unknown_fields": unknown, "missing_fields": missing, "field_hints": hints,
                    "allowed_fields": list(allowed)}
     raise err
@@ -995,7 +1040,7 @@ class Store:
             conn.execute("INSERT INTO ticket_links(project_id, src_ticket_id, dst_ticket_id, kind, created_at, actor)"
                          " VALUES (?,?,?,?,?,?)", (src["project_id"], src["id"], dst["id"], kind, ts, actor))
         except sqlite3.IntegrityError:
-            raise Conflict(f"link {src['key']} {kind} {dst['key']} already exists") from None
+            raise Conflict(f"link {src['key']} {kind} {dst['key']} already exists", code="already_exists") from None
         self._link_events(conn, "link_added", src, dst, kind, actor)
 
     def _sync_duplicate_link(self, conn, src, target, actor: str | None, ts: str):
@@ -1111,7 +1156,8 @@ class Store:
                      _text(payload, "repo_url", max_len=500), json.dumps(settings, sort_keys=True), ts, ts),
                 )
             except sqlite3.IntegrityError:
-                raise Conflict(f"project slug '{slug}' or key prefix '{prefix}' already exists") from None
+                raise Conflict(f"project slug '{slug}' or key prefix '{prefix}' already exists",
+                               code="already_exists") from None
             self._event(conn, cur.lastrowid, "project_created", actor, body=name)
             return self.get_project(slug)  # NEON-61: read back inside the write transaction
 
@@ -1162,7 +1208,8 @@ class Store:
         for (other,) in conn.execute("SELECT version FROM releases WHERE project_id=?", (project_id,)):
             if other != version and _semver_key(other) == key:
                 raise Conflict(f"release {other} already exists and has the same semver precedence as {version}"
-                               " (build metadata and leading zeros do not make a different version)")
+                               " (build metadata and leading zeros do not make a different version)",
+                               code="already_exists")
 
     def _check_target(self, conn, project_id: int, version: str | None) -> None:
         """A new target_release must be strict SemVer, unless it names a release recorded before NEON-47."""
@@ -1225,7 +1272,7 @@ class Store:
                      None, ts, ts),
                 )
             except sqlite3.IntegrityError:
-                raise Conflict(f"release {version} already exists") from None
+                raise Conflict(f"release {version} already exists", code="already_exists") from None
             self._event(conn, project["id"], "release_created", actor, field="version", new=version)
             return _row(self._get_release(conn, project["id"], version))
 
@@ -2036,13 +2083,14 @@ class Store:
         def claimable(row: sqlite3.Row, updates: dict) -> None:
             if row["assignee"] and row["assignee"] != assignee:
                 raise Conflict(f"{row['key']} is already claimed by {row['assignee']} (status {row['status']});"
-                               " `ticket update --assignee NAME --steal` takes it over")
+                               " `ticket update --assignee NAME --steal` takes it over", code="claim_conflict")
             if row["assignee"] == assignee and row["status"] in ACTIVE_STATUSES:
                 if row["status"] != "open":
                     updates.pop("status", None)  # re-claim by the holder: don't undo blocked/in_review
                 return
             if row["status"] != "open":
-                raise Conflict(f"{row['key']} is not open (status {row['status']}); only open tickets can be claimed")
+                raise Conflict(f"{row['key']} is not open (status {row['status']}); only open tickets can be claimed",
+                               code="claim_conflict")
 
         return self.update_ticket(key, update, actor, if_match=if_match, guard=claimable, caller=caller)
 
@@ -2095,13 +2143,13 @@ class Store:
             if kind == "relates" and conn.execute(
                     "SELECT 1 FROM ticket_links WHERE kind='relates' AND src_ticket_id=? AND dst_ticket_id=?",
                     (dst["id"], src["id"])).fetchone():
-                raise Conflict(f"link {src['key']} relates {to} already exists")
+                raise Conflict(f"link {src['key']} relates {to} already exists", code="already_exists")
             if kind == "duplicate_of":
                 existing = conn.execute(
                     "SELECT t.key FROM ticket_links l JOIN tickets t ON t.id=l.dst_ticket_id"
                     " WHERE l.src_ticket_id=? AND l.kind='duplicate_of'", (src["id"],)).fetchone()
                 if existing and existing["key"] == to:
-                    raise Conflict(f"link {src['key']} duplicate_of {to} already exists")
+                    raise Conflict(f"link {src['key']} duplicate_of {to} already exists", code="already_exists")
                 if existing:
                     raise Conflict(f"{src['key']} is already a duplicate of {existing['key']};"
                                    " unlink it first or update duplicate_of")
@@ -2918,7 +2966,8 @@ class Store:
                 conn.execute("INSERT INTO api_tokens(name, token_hash, created_at, created_by) VALUES (?,?,?,?)",
                              (name, self._hash_token(token), ts, actor))
             except sqlite3.IntegrityError:
-                raise Conflict(f"token '{name}' already exists (use rotate to issue a new one)") from None
+                raise Conflict(f"token '{name}' already exists (use rotate to issue a new one)",
+                               code="already_exists") from None
         log.info("token created name=%s by=%s", name, actor)
         return {"name": name, "token": token, "created_at": ts}
 
