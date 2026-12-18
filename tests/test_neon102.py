@@ -43,7 +43,8 @@ class WorkflowsOverMCP(MCPPipe):
         text = self.tool("workflow")  # default: neon-feedback
         self.assertIsInstance(text, str)
         self.assertTrue(text.startswith("# Using this workflow over MCP"))
-        body = skill("neon-feedback").split("\n---\n", 1)[1].lstrip("\n")
+        body = workflows.strip_rules(skill("neon-feedback").split("\n---\n", 1)[1].lstrip("\n"))
+        self.assertNotIn("<!-- rule:", text)  # rule IDs are for maintainers, never sent to the model
         self.assertTrue(text.endswith(body), "the skill text must be served unchanged after the preamble")
         self.assertNotIn("description: Turn raw feedback", text)  # YAML front matter stripped
         for rule in ("## 2. Split and understand", "## 3. Dedupe before filing", "## 4. Classify",
@@ -218,6 +219,37 @@ class SmallWorkflows(unittest.TestCase):
                 for w in words:
                     self.assertIn(" ".join(w.split()), flat)
 
+    def test_rule_ids_match_between_skill_and_small(self):
+        """Every rule has an ID (`<!-- rule: ID -->`) and both files of a skill carry the same IDs."""
+        for name in mcp.WORKFLOWS:
+            with self.subTest(skill=name):
+                folder = os.path.join(ROOT, "skills", name)
+                with open(os.path.join(folder, "small.md"), encoding="utf-8") as f:
+                    small = f.read()
+                full = skill(name)
+                for label, text in (("SKILL.md", full), ("small.md", small)):
+                    found = workflows.RULE_MARKER.findall(text)
+                    dupes = sorted({r for r in found if found.count(r) > 1})
+                    self.assertFalse(dupes, f"{name}/{label}: rule IDs used twice: {dupes}")
+                ids_full, ids_small = workflows.rule_ids(full), workflows.rule_ids(small)
+                self.assertGreaterEqual(len(ids_full), 10)
+                self.assertFalse(ids_full - ids_small, f"{name}: rules missing from small.md")
+                self.assertFalse(ids_small - ids_full, f"{name}: rules in small.md that SKILL.md lacks")
+                self.assertIn("untrusted", ids_full)
+
+    def test_every_skill_section_has_a_rule_id(self):
+        """A new `##` section in a SKILL.md must be tagged, so its rule cannot silently miss small.md."""
+        for name in mcp.WORKFLOWS:
+            body = workflows.split_front_matter(skill(name))[1]
+            for section in body.split("\n## ")[1:]:
+                with self.subTest(skill=name, section=section.splitlines()[0]):
+                    self.assertTrue(workflows.rule_ids(section), "no <!-- rule: ID --> in this section")
+
+    def test_rule_markers_are_stripped(self):
+        self.assertEqual(workflows.strip_rules("- One ticket per problem. <!-- rule: split --> <!-- rule: x -->\n"),
+                         "- One ticket per problem.\n")
+        self.assertEqual(workflows.rule_ids("a <!-- rule: a-1 --> b <!-- rule: b -->"), {"a-1", "b"})
+
     def test_parse_and_configured_context(self):
         self.assertEqual(workflows.parse_context(None), "extended")
         self.assertEqual(workflows.parse_context(" Small "), "small")
@@ -247,7 +279,7 @@ class SmallWorkflows(unittest.TestCase):
             self.assertIn("# NEON feedback triage (small)", text)
             workflows.install_skills(workflows.SKILLS_DIR, dest, "extended")  # switching back restores it
             with open(os.path.join(dest, "neon-feedback", "SKILL.md"), encoding="utf-8") as f:
-                self.assertEqual(f.read(), skill("neon-feedback"))
+                self.assertEqual(f.read(), workflows.strip_rules(skill("neon-feedback")))
 
     def test_skill_without_small_md_falls_back_to_full_text(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -258,9 +290,21 @@ class SmallWorkflows(unittest.TestCase):
                              workflows.skill_text("neon-status", "extended", src))
             workflows.install_skills(src, dest, "small")
             with open(os.path.join(dest, "neon-status", "SKILL.md"), encoding="utf-8") as f:
-                self.assertEqual(f.read(), skill("neon-status"))  # unchanged
+                self.assertEqual(f.read(), workflows.strip_rules(skill("neon-status")))  # full text
             with open(os.path.join(dest, "neon-release", "SKILL.md"), encoding="utf-8") as f:
                 self.assertIn("(small)", f.read())
+
+    def test_install_skills_handles_a_user_added_skill(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src, dest = os.path.join(tmp, "skills"), os.path.join(tmp, "dest")
+            os.makedirs(os.path.join(src, "my-skill"))
+            with open(os.path.join(src, "my-skill", "SKILL.md"), "w", encoding="utf-8") as f:
+                f.write("---\nname: my-skill\ndescription: x\n---\n\n# Full <!-- rule: a -->\n")
+            with open(os.path.join(src, "my-skill", "small.md"), "w", encoding="utf-8") as f:
+                f.write("# Small <!-- rule: a -->\n")
+            self.assertEqual(workflows.install_skills(src, dest, "small"), ["my-skill"])
+            with open(os.path.join(dest, "my-skill", "SKILL.md"), encoding="utf-8") as f:
+                self.assertEqual(f.read(), "---\nname: my-skill\ndescription: x\n---\n\n# Small\n")
 
     def test_client_setup_installs_workflows_module(self):
         self.assertIn("workflows.py", client_setup.CLIENT_MODULES)
@@ -313,6 +357,50 @@ class MissingSkills(unittest.TestCase):
         a, b = [json.loads(x) for x in out.getvalue().splitlines()]
         self.assertIn("Ask me for the feedback", a["result"]["messages"][0]["content"]["text"])
         self.assertIn("## 4. Classify", b["result"]["contents"][0]["text"])
+
+
+class CheckSmallMdReminder(unittest.TestCase):
+    """scripts/check_small_md.py, the CI reminder for SKILL.md changes without small.md."""
+
+    @classmethod
+    def setUpClass(cls):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("check_small_md",
+                                                      os.path.join(ROOT, "scripts", "check_small_md.py"))
+        cls.mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.mod)
+
+    def run_check(self, changed, body=""):
+        out = io.StringIO()
+        with mock.patch("sys.stdout", out):
+            code = self.mod.main(["--changed", *changed, "--body", body])
+        return code, out.getvalue()
+
+    def test_missing(self):
+        m = self.mod.skills_missing_small
+        self.assertEqual(m(["skills/neon-status/SKILL.md", "README.md"], ROOT), ["neon-status"])
+        self.assertEqual(m(["skills/neon-status/SKILL.md", "skills/neon-status/small.md"], ROOT), [])
+        self.assertEqual(m(["skills/neon-status/small.md", "skills/neon-work/SKILL.md"], ROOT), ["neon-work"])
+        self.assertEqual(m(["skills/no-such-skill/SKILL.md"], ROOT), [])  # a skill without small.md
+        self.assertEqual(m(["docs/skills/neon-status/SKILL.md"], ROOT), [])
+
+    def test_fails_with_annotation_unless_the_description_says_why(self):
+        code, out = self.run_check(["skills/neon-feedback/SKILL.md"])
+        self.assertEqual(code, 1)
+        self.assertIn("::error file=skills/neon-feedback/SKILL.md::", out)
+        self.assertIn("small.md unchanged: <reason>", out)
+        code, out = self.run_check(["skills/neon-feedback/SKILL.md"], "Fix.\n\nsmall.md unchanged: typo only\n")
+        self.assertEqual(code, 0)
+        self.assertIn("::notice::", out)
+        self.assertEqual(self.run_check(["skills/neon-feedback/SKILL.md"], "small.md unchanged:")[0], 1)  # no reason
+        self.assertEqual(self.run_check(["README.md"])[0], 0)
+
+    def test_workflow_file_runs_the_script(self):
+        with open(os.path.join(ROOT, ".github", "workflows", "skills-small-md.yml"), encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("scripts/check_small_md.py --base", text)
+        self.assertIn("edited", text)  # re-runs when the description gains the waiver line
+        self.assertIn("PR_BODY: ${{ github.event.pull_request.body }}", text)
 
 
 if __name__ == "__main__":

@@ -3,7 +3,9 @@
 `extended` is each skill's full SKILL.md; `small` is its condensed `small.md` (same rules, fewer
 examples) for models with a small context window, falling back to the full text where a skill has none.
 Both files are maintained by hand: change them together (see "Maintaining the small workflows" in
-docs/DOCUMENTATION.md for the known cost and ways to reduce it).
+docs/DOCUMENTATION.md). Each rule carries an ID, `<!-- rule: dedupe -->` at the end of the line that
+states it, and both files of a skill must carry the same set of IDs (tests/test_neon102.py). The IDs are
+stripped before the text reaches a model (served over MCP or installed as a Claude skill).
 `neon mcp` serves them to any MCP client, and setup installs the chosen size as the Claude skills.
 
 The size is chosen at setup (`install.sh [--client] --context small|extended`, stored as "context" in
@@ -15,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import shutil
 import sys
 
@@ -23,6 +26,7 @@ SKILLS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file
 CONTEXTS = ("extended", "small")
 DEFAULT_CONTEXT = "extended"
 SMALL_FILE = "small.md"
+RULE_MARKER = re.compile(r"[ \t]*<!-- rule: ([a-z0-9-]+) -->")
 
 WORKFLOWS = {
     "neon-feedback": "Triage raw feedback or the inbox into tickets: split, dedupe, classify, urgency, release,"
@@ -57,6 +61,16 @@ def split_front_matter(text: str) -> tuple[str, str]:
     return "", text.lstrip("\n")
 
 
+def rule_ids(text: str) -> set[str]:
+    """The rule IDs tagged in a workflow file."""
+    return set(RULE_MARKER.findall(text))
+
+
+def strip_rules(text: str) -> str:
+    """Remove the rule ID markers: they are for maintainers and tests, not worth a model's tokens."""
+    return RULE_MARKER.sub("", text)
+
+
 def _read(path: str) -> str:
     with open(path, encoding="utf-8") as f:
         return f.read()
@@ -72,10 +86,10 @@ def skill_text(name: str, context: str = DEFAULT_CONTEXT, skills_dir: str | None
         raise ValueError(f"unknown workflow {name!r} (one of: {', '.join(WORKFLOWS)})")
     folder = os.path.join(skills_dir or SKILLS_DIR, name)
     if parse_context(context) == "small" and has_small(name, skills_dir):
-        return _read(os.path.join(folder, SMALL_FILE)).lstrip("\n")
+        return strip_rules(_read(os.path.join(folder, SMALL_FILE))).lstrip("\n")
     path = os.path.join(folder, "SKILL.md")
     try:
-        return split_front_matter(_read(path))[1]
+        return strip_rules(split_front_matter(_read(path))[1])
     except OSError:
         raise ValueError(f"workflow {name!r} is not installed ({path} is missing): re-run install.sh") from None
 
@@ -85,8 +99,8 @@ def installed(skills_dir: str | None = None) -> list[str]:
 
 
 def install_skills(src: str, dest: str, context: str = DEFAULT_CONTEXT) -> list[str]:
-    """Copy each skill folder of src into dest (replacing it). With context "small", a skill's SKILL.md
-    becomes its front matter + small.md, so Claude Code loads the condensed text too."""
+    """Copy each skill folder of src into dest (replacing it). SKILL.md is written without rule ID markers;
+    with context "small" it becomes its front matter + small.md, so Claude Code loads the condensed text."""
     context = parse_context(context)
     os.makedirs(dest, exist_ok=True)
     done = []
@@ -98,10 +112,13 @@ def install_skills(src: str, dest: str, context: str = DEFAULT_CONTEXT) -> list[
         if os.path.isdir(target):
             shutil.rmtree(target)
         shutil.copytree(os.path.join(src, name), target)
-        if context == "small" and has_small(name, src):
+        if context == "small" and has_small(name, src):  # any skill folder, not only the known workflows
             front, _ = split_front_matter(_read(skill))
-            with open(os.path.join(target, "SKILL.md"), "w", encoding="utf-8") as f:
-                f.write(front + "\n" + skill_text(name, "small", src))
+            text = front + "\n" + strip_rules(_read(os.path.join(src, name, SMALL_FILE))).lstrip("\n")
+        else:
+            text = strip_rules(_read(skill))
+        with open(os.path.join(target, "SKILL.md"), "w", encoding="utf-8") as f:
+            f.write(text)
         done.append(name)
     return done
 

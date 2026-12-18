@@ -1025,33 +1025,49 @@ make run      # dev server with ./data
 make eval-triage   # golden-set eval of the neon-feedback skill (calls Claude; see below)
 ```
 
-CI (`.github/workflows/ci.yml`) runs ruff, shellcheck and a skill frontmatter check. It runs
+CI (`.github/workflows/ci.yml`) runs ruff, shellcheck and a skill frontmatter check. On pull requests
+that touch `skills/`, `.github/workflows/skills-small-md.yml` also checks that a changed `SKILL.md` comes
+with its `small.md` (see [Maintaining the small workflows](#maintaining-the-small-workflows-known-cost-further-development)). It runs
 the tests on Python 3.10, 3.12 and 3.13, the smoke test, and a full `install.sh` on a systemd runner
 that checks the service, the health unit and `/readyz`. It also runs every night.
 
 ### Maintaining the small workflows (known cost, further development)
 
 Each skill exists twice, `SKILL.md` and its hand-written `small.md`, so every rule change has to be
-made in both. `tests/test_neon102.py` (`test_small_versions_keep_the_rules`) catches a small version
-that loses a key rule. It checks a list of required phrases per skill and that the small version is
-under half the full one's length. That list is maintained by hand too. It does not detect a rule
-added to `SKILL.md` and never copied over, and it does not measure whether a model triages as well
-with the small text. When you change a skill, update its `small.md` in the same change and add the
-new rule's phrase to the test.
+made in both. Three checks keep them together:
 
-Ideas to reduce this cost later, none of them done yet:
+- **Rule IDs.** Every rule carries an ID, as an HTML comment at the end of the line that states it:
+  `- One ticket per distinct problem or request. <!-- rule: split -->`. Both files of a skill must carry
+  the same set of IDs, each at most once per file, and every `##` section of a `SKILL.md` must hold
+  at least one (`tests/test_neon102.py`: `test_rule_ids_match_between_skill_and_small`,
+  `test_every_skill_section_has_a_rule_id`). The markers don't show in rendered Markdown and are
+  stripped before the text reaches a model (`neon mcp`, and the Claude skills that setup installs), so
+  they cost no tokens.
+- **Key phrases.** `test_small_versions_keep_the_rules` checks a hand-kept list of required phrases
+  per skill (untrusted-data rules, user OK, 409 handling...), and that each small version is under
+  half the full one's length.
+- **CI reminder.** The `skills-small-md` workflow (`scripts/check_small_md.py`) fails a pull request
+  that changes a `SKILL.md` without changing its `small.md`. It passes once the pull request
+  description has a line `small.md unchanged: <reason>` (for example a wording fix that changes no
+  rule); editing the description re-runs it.
+
+**Adding or changing a rule:** write it in `SKILL.md` with a new ID, write its condensed form in
+`small.md` with the same ID, and add a key phrase to the test if the rule is a safety rule. Renaming or
+removing a rule: change the ID in both files.
+
+What these checks still miss: a change inside an existing rule that is made on one side only (the ID
+stays the same; the CI reminder is the only guard), and whether a model triages as well with the
+small text as with the full one.
+
+Ideas to reduce the cost further, not done yet:
 
 - **Generate `small.md` from `SKILL.md`.** Mark the essential parts of `SKILL.md` (for example
-  `<!-- small -->` ... `<!-- /small -->` blocks, or one `small:` summary line per section) and build the
+  `<!-- small -->` ... `<!-- /small -->` blocks, or one `small:` summary line per rule ID) and build the
   small version from them in `neon/workflows.py`. There is then one file per skill and nothing to
   drift, at the cost of a slightly noisier `SKILL.md`.
-- **Rule IDs.** Tag each rule in both files (`[R-dedupe]`, `[R-untrusted]`...) and have the test
-  require the same set of IDs in both, so a rule missing from either side fails.
 - **Evaluate both sizes.** Let `make eval-triage` run the golden set with `small.md` as well, and with
-  a local model as the agent, and report agreement per size. That measures what the phrase test
+  a local model as the agent, and report agreement per size. That measures what the other checks
   cannot: whether the condensed text still produces the same triage.
-- **CI reminder.** Fail (or warn) when a pull request changes a `SKILL.md` without touching its
-  `small.md`, unless the PR says why.
 
 ### Triage eval (`make eval-triage`)
 
@@ -1114,7 +1130,7 @@ neon/web/    web UI: index.html · css/ · js/ (api, router, pages/, components/
 neon/        server.py (HTTP) · store.py (logic) · brief.py (agent task briefs) · db.py (schema) · cli.py · mcp.py · workflows.py (skill workflows, small/extended) · client_setup.py · backup.py · health.py · config.py · webhooks.py · github.py (PR webhook)
 skills/      neon-feedback · neon-status · neon-release · neon-project · neon-work   (Claude skills; small.md = condensed)
 deploy/      systemd units · neon.env.example · caddy/Caddyfile (TLS reverse proxy)
-scripts/     install.sh · smoke.sh · eval_triage.py (triage golden-set eval)
+scripts/     install.sh · smoke.sh · eval_triage.py (triage golden-set eval) · check_small_md.py (CI: SKILL.md vs small.md)
 docs/        DOCUMENTATION.md (this file) · examples/neon_mcp_client.py (MCP client example, NEON-102)
 tests/       test_neon*.py · triage_eval/ (golden set for `make eval-triage`)
 .github/     workflows/ci.yml · workflows/triage-eval.yml
